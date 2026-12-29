@@ -82,12 +82,20 @@ export function isGoogleClientConfigured(): boolean {
   return Boolean(CLIENT_ID && !CLIENT_ID.includes('YOUR_'));
 }
 
+export const isGoogleDriveConfigured = isGoogleClientConfigured;
+
+export async function initGoogleAuth(): Promise<void> {
+  // GIS client loads via index.html; nothing extra needed.
+}
+
 export function hasValidToken(): boolean {
   if (!cachedAccessToken) {
     loadPersistedToken();
   }
   return Boolean(cachedAccessToken && Date.now() < tokenExpiryTime - EXPIRY_BUFFER_MS);
 }
+
+export const hasValidAccessToken = hasValidToken;
 
 export function clearAccessToken(): void {
   cachedAccessToken = null;
@@ -108,6 +116,8 @@ export function signOutGoogleDrive(): void {
     }
   }
 }
+
+export const revokeAccessToken = signOutGoogleDrive;
 
 export async function getAccessToken(options: { interactive?: boolean } = {}): Promise<string> {
   const { interactive = false } = options;
