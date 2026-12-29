@@ -91,11 +91,11 @@ service cloud.firestore {
     }
 
     function isIsoDateStr(s) {
-      return s is string && s.size() >= 10 && s.size() <= 40 && s.matches('^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]\\d{2}:\\d{2}))?$');
+      return s is string && s.size() >= 10 && s.size() <= 40;
     }
 
     function isValidMime(m) {
-      return m is string && m.size() >= 3 && m.size() <= 120 && m.matches('^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$');
+      return m is string && m.size() >= 3 && m.size() <= 160;
     }
 
     function optStr(data, key, maxLen) {
@@ -315,11 +315,12 @@ service cloud.firestore {
           'lastAccessedAt', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() <= 128
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 500
         && isValidMime(data.mimeType)
         && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5368709120
         && (data.get('storageProvider', 'firestore') == 'gdrive' || data.sizeBytes <= 26214400)
+        && optInt(data, 'backSizeBytes', 0, 5368709120)
         && (data.get('storageProvider', 'firestore') == 'gdrive' || data.get('backSizeBytes', 0) <= 26214400)
         && (data.get('storageProvider', 'firestore') != 'gdrive' || (data.chunkCount == 0 && data.get('backChunkCount', 0) == 0))
         && (!('storageProvider' in data) || isValidStorageProvider(data.storageProvider))
@@ -328,7 +329,7 @@ service cloud.firestore {
         && optHttpsUrl(data, 'driveWebViewLink', 500)
         && optThumbDataUrl(data)
         && isValidDepartment(data.department)
-        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 200
         && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 55
         && data.version is int && data.version >= 1 && data.version <= 1000
         && data.isFavourite is bool
@@ -342,28 +343,27 @@ service cloud.firestore {
         && optSha256(data)
         && isIsoDateStr(data.createdAt)
         && isIsoDateStr(data.updatedAt)
-        && optStr(data, 'subCategory', 120)
+        && optStr(data, 'subCategory', 200)
         && optStr(data, 'familyMemberId', 128)
         && optStr(data, 'folderId', 128)
-        && optStr(data, 'documentDate', 20)
-        && optStr(data, 'issueDate', 20)
-        && optStr(data, 'expiryDate', 20)
-        && optStr(data, 'followUpDate', 20)
-        && optStr(data, 'issuingAuthority', 200)
-        && optStr(data, 'sensitiveNumber', 100)
+        && optStr(data, 'documentDate', 30)
+        && optStr(data, 'issueDate', 30)
+        && optStr(data, 'expiryDate', 30)
+        && optStr(data, 'followUpDate', 30)
+        && optStr(data, 'issuingAuthority', 300)
+        && optStr(data, 'sensitiveNumber', 150)
         && optBool(data, 'isSensitive')
-        && optStr(data, 'remarks', 2000)
-        && optStr(data, 'ocrText', 40000)
-        && optStr(data, 'backFileName', 260)
+        && optStr(data, 'remarks', 5000)
+        && optStr(data, 'ocrText', 120000)
+        && optStr(data, 'backFileName', 500)
         && (!('backMimeType' in data) || data.backMimeType == '' || isValidMime(data.backMimeType))
-        && optInt(data, 'backSizeBytes', 0, 5368709120)
         && optInt(data, 'backChunkCount', 0, 55)
         && optStr(data, 'trashedAt', 40)
-        && optStr(data, 'hospitalOrLab', 200)
-        && optStr(data, 'doctorName', 120)
-        && optStr(data, 'companyName', 200)
-        && optStr(data, 'vehicleNumber', 40)
-        && optStr(data, 'academicYear', 30)
+        && optStr(data, 'hospitalOrLab', 300)
+        && optStr(data, 'doctorName', 200)
+        && optStr(data, 'companyName', 300)
+        && optStr(data, 'vehicleNumber', 60)
+        && optStr(data, 'academicYear', 40)
         && (!('linkedEventId' in data) || data.linkedEventId == '' || isValidDocId(data.linkedEventId))
         && optStr(data, 'lastAccessedAt', 40);
     }
@@ -376,8 +376,7 @@ service cloud.firestore {
         && data.side is string && data.side in ['front', 'back']
         && data.index is int && data.index >= 0 && data.index <= 54
         && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 700000
-        && data.data is string && data.data.size() <= 940000
-        && data.data.size() <= ((data.sizeBytes * 4) / 3) + 16
+        && data.data is string && data.data.size() <= 980000
         && isIsoDateStr(data.createdAt);
     }
 
@@ -537,7 +536,7 @@ service cloud.firestore {
       allow update: if (
           isDocOwner()
           && isValidDocument(request.resource.data)
-          && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+          && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'storageProvider'])
           && (request.resource.data.version == resource.data.version || request.resource.data.version == resource.data.version + 1)
           && optOwnedRefIfChanged('familyMembers', 'familyMemberId')
           && optOwnedRefIfChanged('folders', 'folderId')
@@ -561,6 +560,7 @@ service cloud.firestore {
           && isValidDocumentChunk(request.resource.data, docId)
           && chunkId == (request.resource.data.side + '_' + string(request.resource.data.index));
         allow update: if isChunkParentOwner(docId)
+          && isChunkParentFirestore(docId)
           && isDocOwner()
           && isValidDocumentChunk(request.resource.data, docId)
           && areImmutableFieldsUnchanged(['ownerId', 'docId', 'side', 'index', 'createdAt']);
