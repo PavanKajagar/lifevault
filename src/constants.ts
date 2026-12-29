@@ -367,22 +367,24 @@ export function getCategoriesForDepartment(dept: string): string[] {
 }
 
 // Configurable scalable storage constants (NO arbitrary 500 MB cap!)
-export const DEFAULT_VAULT_QUOTA_BYTES = 15 * 1024 * 1024 * 1024; // 15 GB default display budget (matches standard Google Drive allocation)
+export const DEFAULT_VAULT_QUOTA_BYTES = 100 * 1024 * 1024 * 1024; // 100 GB default display budget (adjustable up to 5 TB+)
 export const FIRESTORE_FREE_TIER_BYTES = 1 * 1024 * 1024 * 1024; // 1 GiB real Firestore free-tier database limit
 export const MAX_VAULT_DB_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB per file in private chunked Vault DB (52 chunks × 500 KB)
-export const MAX_GDRIVE_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB per file via Google Drive resumable upload
+export const MAX_GDRIVE_FILE_SIZE_BYTES = 100 * 1024 * 1024 * 1024; // 100 GB per file via Google Drive resumable upload
 export const MAX_FILE_SIZE_BYTES = MAX_VAULT_DB_FILE_SIZE_BYTES; // Backward-compat alias for Vault DB engine
 export const CHUNK_RAW_BYTES = 500 * 1024; // 500 KB binary -> ~667 KB base64 (< 1 MiB Firestore doc limit)
 
 export const STORAGE_QUOTA_PRESETS = [
   { label: '1 GB (Free Database Tier)', bytes: 1 * 1024 * 1024 * 1024 },
-  { label: '5 GB', bytes: 5 * 1024 * 1024 * 1024 },
+  { label: '10 GB', bytes: 10 * 1024 * 1024 * 1024 },
   { label: '15 GB (Google Drive Standard)', bytes: 15 * 1024 * 1024 * 1024 },
   { label: '50 GB', bytes: 50 * 1024 * 1024 * 1024 },
-  { label: '100 GB (Google One Plan)', bytes: 100 * 1024 * 1024 * 1024 },
+  { label: '100 GB (Default Vault Budget)', bytes: 100 * 1024 * 1024 * 1024 },
   { label: '200 GB (Google One Plan)', bytes: 200 * 1024 * 1024 * 1024 },
+  { label: '500 GB', bytes: 500 * 1024 * 1024 * 1024 },
   { label: '1 TB', bytes: 1024 * 1024 * 1024 * 1024 },
   { label: '2 TB (Google One Premium)', bytes: 2 * 1024 * 1024 * 1024 * 1024 },
+  { label: '5 TB (5,000 GB Pro Plan)', bytes: 5 * 1024 * 1024 * 1024 * 1024 },
 ];
 
 export function containsProhibitedFinancialSecret(text: string): boolean {

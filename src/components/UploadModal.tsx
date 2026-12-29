@@ -450,8 +450,8 @@ export const UploadModal: React.FC<Props> = ({
                 <p className="text-[11px] text-slate-500">
                   {driveConfigured
                     ? driveConnected
-                      ? 'Connected · Up to 5 GB/file · Resumable'
-                      : 'Up to 5 GB/file · Resumable (sign in on upload)'
+                      ? `Connected · Up to ${formatBytes(MAX_GDRIVE_FILE_SIZE_BYTES)}/file · Resumable`
+                      : `Up to ${formatBytes(MAX_GDRIVE_FILE_SIZE_BYTES)}/file · Resumable (sign in on upload)`
                     : 'Large files & videos (setup in Settings)'}
                 </p>
               </div>

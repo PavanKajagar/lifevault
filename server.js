@@ -177,7 +177,7 @@ app.get('/api/capabilities', (req, res) => {
     signedDownloadLinksReady: adminReady,
     storageEngine: 'hybrid-firestore-and-gdrive',
     maxFileSizeBytes: 25 * 1024 * 1024,
-    driveMaxFileSizeBytes: 5 * 1024 * 1024 * 1024,
+    driveMaxFileSizeBytes: 100 * 1024 * 1024 * 1024,
   });
 });
 

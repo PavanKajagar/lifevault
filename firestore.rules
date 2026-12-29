@@ -4,9 +4,9 @@ rules_version = '2';
 // - userSettings/{userId}: ownerId (str, immutable), autoLockMinutes (int 0..120), maskSensitiveDefault (bool), revealSeconds (int 10..120), theme (light|dark|system), storageQuotaBytes (int 1MB..10TB — UI display budget ONLY, never enforced as a security quota), preferredStorageProvider (firestore|gdrive), optional displayName/email, updatedAt (ISO-8601 str).
 // - familyMembers/{memberId}: ownerId (str, immutable), name (str 1..120), relation (str 1..60), visibility (private|restricted; owner-only), optional dateOfBirth/bloodGroup/email/phone/notes/sharedWithEmails (empty), createdAt (immutable ISO str), updatedAt (ISO str)
 // - folders/{folderId}: ownerId (immutable), name (1..120), department (enum), visibility (private|restricted; owner-only), optional parentFolderId (owned on create/change, != folderId)/familyMemberId (owned on create/change)/description/isCustomCategory, createdAt (immutable ISO str)
-// - documents/{docId}: ownerId (immutable), title/fileName (<=500B)/mimeType (3..160B)/sizeBytes (<=25MB firestore, <=5GB gdrive)/department (enum)/category (<=200B)/chunkCount (0..55 firestore, 0 gdrive)/version (1 on create, unchanged or +1 on update)/isFavourite/isArchived/isTrashed/visibility, optional storageProvider (firestore|gdrive, immutable on update)/driveFileId/driveBackFileId/driveWebViewLink (https://drive|docs.google.com/...)/thumbnailDataUrl (<=46KB base64 jpeg|png|webp)/sha256 (64 hex)/subCategory/familyMemberId (owned on create/change)/folderId (owned on create/change)/dates (<=30B)/issuingAuthority/sensitiveNumber (<=150B; note: readable by shared recipients)/ocrText (<=120KB)/back-side fields (<=25MB firestore, <=5GB gdrive)/department metadata/sharedWithEmails & sharedWithEditorEmails (empty unless visibility=='shared', list <=10 lowercase strs 3..200B)/tags (list <=15 strs <=200B)/lastAccessedAt, createdAt (immutable ISO str), updatedAt (ISO str)
+// - documents/{docId}: ownerId (immutable), title/fileName (<=500B)/mimeType (3..160B)/sizeBytes (<=25MB firestore, <=100GB gdrive)/department (enum)/category (<=200B)/chunkCount (0..55 firestore, 0 gdrive)/version (1 on create, unchanged or +1 on update)/isFavourite/isArchived/isTrashed/visibility, optional storageProvider (firestore|gdrive, immutable on update)/driveFileId/driveBackFileId/driveWebViewLink (https://drive|docs.google.com/...)/thumbnailDataUrl (<=46KB base64 jpeg|png|webp)/sha256 (64 hex)/subCategory/familyMemberId (owned on create/change)/folderId (owned on create/change)/dates (<=30B)/issuingAuthority/sensitiveNumber (<=150B; note: readable by shared recipients)/ocrText (<=120KB)/back-side fields (<=25MB firestore, <=100GB gdrive)/department metadata/sharedWithEmails & sharedWithEditorEmails (empty unless visibility=='shared', list <=10 lowercase strs 3..200B)/tags (list <=15 strs <=200B)/lastAccessedAt, createdAt (immutable ISO str), updatedAt (ISO str)
 // - documents/{docId}/chunks/{chunkId}: subcollection governed directly by parent documents/{docId} ACL (zero denormalized sharing fields; instant race-free revocation); parent storageProvider must be 'firestore' on create and update; chunkId == side + '_' + string(index); ownerId/docId/side/index/createdAt immutable; data (base64 <=980000B), sizeBytes (<=700000), index (0..54)
-// - documentVersions/{versionId}: ownerId (immutable), docId (valid ID, owned parent verified via get()), versionNumber (1..1000), fileName (1..260), sizeBytes (<=5GB), optional mimeType/sha256/note, createdAt (immutable ISO str)
+// - documentVersions/{versionId}: ownerId (immutable), docId (valid ID, owned parent verified via get()), versionNumber (1..1000), fileName (1..260), sizeBytes (<=100GB), optional mimeType/sha256/note, createdAt (immutable ISO str)
 // - travelBookings/{bookingId}: ownerId (immutable), mode (train|flight|bus|other), title, departureDate (1..20), optional status (upcoming|confirmed|completed|cancelled|refunded)/booking/carrier/route/seat/passengers/baggage/cancellation/refundDetails/notes/familyMemberId (owned on create/change)/linkedDocId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
 // - examRecords/{examId}: ownerId (immutable), category (1..80), title, status (upcoming|appeared|result_out|selected|archived), optional body/dates/regNo/center/fee/notes/familyMemberId (owned on create/change)/linkedDocIds (list <=15 id strs 1..128B; documents ACL enforces read ownership), createdAt (immutable ISO str), updatedAt (ISO str)
 // - reminders/{reminderId}: ownerId (immutable), title, type (expiry|medical|exam|travel|finance|vehicle|custom), dueDate (1..20), status (upcoming|completed|dismissed), priority (low|medium|high), optional remindAt/notes/familyMemberId (owned on create/change)/department/linkedDocId (owned on create/change)/linkedEventId, createdAt (immutable ISO str), updatedAt (ISO str)
@@ -287,9 +287,9 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 500
         && isValidMime(data.mimeType)
-        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5368709120
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 107374182400
         && (isGdrive || data.sizeBytes <= 26214400)
-        && bs is int && bs >= 0 && bs <= 5368709120
+        && bs is int && bs >= 0 && bs <= 107374182400
         && (isGdrive || bs <= 26214400)
         && (!isGdrive || (data.chunkCount == 0 && data.get('backChunkCount', 0) == 0))
         && isValidStorageProvider(sp)
@@ -353,7 +353,7 @@ service cloud.firestore {
         && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 1000
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
         && (!('mimeType' in data) || data.mimeType == '' || isValidMime(data.mimeType))
-        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5368709120
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 107374182400
         && optSha256(data)
         && optStr(data, 'note', 400)
         && isIsoDateStr(data.createdAt);

@@ -1005,7 +1005,7 @@ export default function App() {
         const storageLabel = driveConnected
           ? 'Google Drive Connected'
           : isGoogleDriveConfigured()
-            ? 'Private Vault · Connect Drive for 15 GB+'
+            ? 'Private Vault · Connect Drive for 100 GB+'
             : 'Private Vault Storage';
         return (
           <DashboardView

@@ -271,7 +271,7 @@ export const SettingsView: React.FC<Props> = ({
                 className="vault-input py-2 text-xs"
               >
                 <option value="firestore">Private Vault Storage (≤ 25 MB/file)</option>
-                <option value="gdrive">Google Drive Cloud (≤ 5 GB/file)</option>
+                <option value="gdrive">Google Drive Cloud (≤ 100 GB/file · uses your Drive plan)</option>
               </select>
             </div>
           </div>
@@ -339,9 +339,9 @@ export const SettingsView: React.FC<Props> = ({
           </div>
         ) : (
           <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-slate-700 dark:bg-navy-900/50 dark:text-slate-300">
-            <p className="font-semibold text-navy-900 dark:text-white">Setup needed for Google Drive resumable storage (15 GB – 2 TB+):</p>
+            <p className="font-semibold text-navy-900 dark:text-white">Setup needed for Google Drive resumable storage (10 GB – 5 TB / 5,000 GB):</p>
             <p className="mt-1">
-              Add your Google OAuth 2.0 Web Client ID as <code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] dark:bg-navy-800">VITE_GOOGLE_CLIENT_ID</code> when building the app. Until then, Private Vault Storage handles uploads up to 25 MB per file cleanly.
+              Add your Google OAuth 2.0 Web Client ID as <code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] dark:bg-navy-800">VITE_GOOGLE_CLIENT_ID</code> when building the app to upload files up to 100 GB each directly into your Google account&apos;s Drive storage quota. Until then, Private Vault Storage handles uploads up to 25 MB per file cleanly.
             </p>
           </div>
         )}
