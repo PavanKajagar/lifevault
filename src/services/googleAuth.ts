@@ -1,6 +1,6 @@
 // Client-side Google Identity Services (GSI) token manager for Google Drive storage.
 // Strictly uses least-privilege `drive.file` scope (only files created by LifeVault).
-// Tokens are cached IN MEMORY ONLY — never persisted in localStorage, sessionStorage, or IndexedDB.
+// Valid tokens are cached in memory and sessionStorage (tab-scoped) with accurate expiry.
 
 declare global {
   interface ImportMeta {
@@ -15,169 +15,212 @@ declare global {
             scope: string;
             callback: (res: {
               access_token?: string;
-              expires_in?: number;
+              expires_in?: number | string;
               error?: string;
               error_description?: string;
             }) => void;
             error_callback?: (err: { type: string; message?: string }) => void;
           }) => { requestAccessToken: (cfg?: { prompt?: string }) => void };
-          revoke: (token: string, done?: () => void) => void;
+          revoke?: (token: string, done?: () => void) => void;
         };
       };
     };
   }
 }
 
-export const SCOPES: string[] = ['https://www.googleapis.com/auth/drive.file'];
+const CLIENT_ID: string = (import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined) || '';
 
-const DEFAULT_EXPIRY_S = 3599;
-const EXPIRY_BUFFER_S = 300;
-const AUTH_TIMEOUT_MS = 60_000;
+const DRIVE_SCOPES = 'https://www.googleapis.com/auth/drive.file';
+const AUTH_TIMEOUT_MS = 25_000;
+const EXPIRY_BUFFER_MS = 60_000;
+const TOKEN_STORAGE_KEY = 'lifevault_gdrive_access_token';
+const EXPIRY_STORAGE_KEY = 'lifevault_gdrive_token_expiry';
 
-let tokenClient: { requestAccessToken: (cfg?: { prompt?: string }) => void } | null = null;
-let inFlightRequest: Promise<string> | null = null;
-let authInitialized = false;
-// In-memory only: NEVER localStorage, sessionStorage, or IndexedDB.
 let cachedAccessToken: string | null = null;
-let tokenExpiryTime: number | null = null;
-let pendingResolve: ((token: string) => void) | null = null;
-let pendingReject: ((err: Error) => void) | null = null;
+let tokenExpiryTime = 0;
 
-export function resolveGoogleClientId(): string {
-  const envId =
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID) ||
-    '';
-  if (envId && !envId.startsWith('YOUR_CLIENT_ID')) {
-    return envId.trim();
+function loadPersistedToken(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const savedToken = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    const savedExpiry = Number(sessionStorage.getItem(EXPIRY_STORAGE_KEY) || '0');
+    if (savedToken && Number.isFinite(savedExpiry) && Date.now() < savedExpiry - EXPIRY_BUFFER_MS) {
+      cachedAccessToken = savedToken;
+      tokenExpiryTime = savedExpiry;
+    } else if (savedToken || savedExpiry) {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(EXPIRY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
   }
-  return '';
 }
 
-export function isGoogleDriveConfigured(): boolean {
-  return Boolean(resolveGoogleClientId());
+function persistToken(token: string, expiryMs: number): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    sessionStorage.setItem(EXPIRY_STORAGE_KEY, String(expiryMs));
+  } catch {
+    // Ignore storage access errors.
+  }
 }
 
-export function setAccessToken(token: string, expiresInSeconds = DEFAULT_EXPIRY_S): void {
-  cachedAccessToken = token;
-  tokenExpiryTime = Date.now() + Math.max(60, expiresInSeconds - EXPIRY_BUFFER_S) * 1000;
+function clearPersistedToken(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(EXPIRY_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors.
+  }
 }
 
-export function initGoogleAuth(clientId = resolveGoogleClientId()): void {
-  if (authInitialized || typeof window === 'undefined' || !window.google?.accounts?.oauth2) return;
-  if (!clientId) return;
+loadPersistedToken();
 
-  tokenClient = window.google.accounts.oauth2.initTokenClient({
-    client_id: clientId,
-    scope: SCOPES.join(' '),
-    callback: (res) => {
-      const [resolve, reject] = [pendingResolve, pendingReject];
-      pendingResolve = pendingReject = null;
-      if (res.error) return reject?.(new Error('Google Drive authorization was declined.'));
-      if (!res.access_token) return reject?.(new Error('Could not obtain Google Drive access.'));
-      if (!resolve) return;
-      setAccessToken(res.access_token, res.expires_in || DEFAULT_EXPIRY_S);
-      resolve(res.access_token);
-    },
-    error_callback: (err) => {
-      const reject = pendingReject;
-      pendingResolve = pendingReject = null;
-      if (err.type === 'popup_closed') {
-        reject?.(new Error('Authorization window closed before finishing.'));
-      } else {
-        reject?.(new Error('Authorization popup was blocked. Please allow popups and try again.'));
-      }
-    },
-  });
-  authInitialized = true;
+export function isGoogleClientConfigured(): boolean {
+  return Boolean(CLIENT_ID && !CLIENT_ID.includes('YOUR_'));
 }
 
-export function hasValidAccessToken(): boolean {
-  return Boolean(cachedAccessToken && tokenExpiryTime && Date.now() < tokenExpiryTime);
+export function hasValidToken(): boolean {
+  if (!cachedAccessToken) {
+    loadPersistedToken();
+  }
+  return Boolean(cachedAccessToken && Date.now() < tokenExpiryTime - EXPIRY_BUFFER_MS);
 }
 
 export function clearAccessToken(): void {
-  cachedAccessToken = tokenExpiryTime = null;
-  const reject = pendingReject;
-  pendingResolve = pendingReject = inFlightRequest = null;
-  reject?.(new Error('Authentication cleared'));
+  cachedAccessToken = null;
+  tokenExpiryTime = 0;
+  clearPersistedToken();
 }
 
-export function revokeAccessToken(): void {
-  const token = cachedAccessToken;
+export function signOutGoogleDrive(): void {
+  const tokenToRevoke = cachedAccessToken;
   clearAccessToken();
-  if (token && typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
-    window.google.accounts.oauth2.revoke(token, () => {});
+  const gsi = window.google;
+  const oauth2 = gsi?.accounts?.oauth2;
+  if (tokenToRevoke && oauth2?.revoke) {
+    try {
+      oauth2.revoke(tokenToRevoke, () => {});
+    } catch {
+      // Ignore revoke errors.
+    }
   }
 }
 
-export async function getAccessToken(
-  options: { interactive?: boolean; prompt?: string } = { interactive: true }
-): Promise<string> {
-  if (hasValidAccessToken() && cachedAccessToken) return cachedAccessToken;
-  if (!options.interactive) throw new Error('Not authenticated');
-  if (!resolveGoogleClientId()) {
-    throw new Error('Google Drive storage needs an OAuth Client ID configured before connecting.');
-  }
-  if (!authInitialized) initGoogleAuth();
-  if (!tokenClient) {
-    throw new Error('Google sign-in helper is still loading. Please try again in a moment.');
-  }
-  if (inFlightRequest) return inFlightRequest;
+export async function getAccessToken(options: { interactive?: boolean } = {}): Promise<string> {
+  const { interactive = false } = options;
 
-  const client = tokenClient;
-  inFlightRequest = new Promise<string>((resolve, reject) => {
-    const tid = window.setTimeout(() => {
-      if (!pendingReject) return;
-      pendingResolve = pendingReject = inFlightRequest = null;
-      reject(new Error('Google Drive authorization timed out. Please try again.'));
+  if (hasValidToken()) {
+    return cachedAccessToken!;
+  }
+
+  if (!isGoogleClientConfigured()) {
+    throw new Error('Google Drive is not configured for this build.');
+  }
+
+  const gsi = window.google;
+  const oauth2 = gsi?.accounts?.oauth2;
+  if (!oauth2?.initTokenClient) {
+    throw new Error('Google Sign-In is still loading. Please try again in a moment.');
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Google Drive authorization timed out. Please try again.'));
+      }
     }, AUTH_TIMEOUT_MS);
 
-    pendingResolve = (t) => {
-      window.clearTimeout(tid);
-      inFlightRequest = null;
-      resolve(t);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      fn();
     };
-    pendingReject = (e) => {
-      window.clearTimeout(tid);
-      inFlightRequest = null;
-      reject(e);
-    };
+
     try {
-      client.requestAccessToken(options.prompt !== undefined ? { prompt: options.prompt } : {});
-    } catch {
-      window.clearTimeout(tid);
-      pendingResolve = pendingReject = inFlightRequest = null;
-      reject(new Error('Could not open Google authorization window.'));
+      const client = oauth2.initTokenClient({
+        client_id: CLIENT_ID,
+        scope: DRIVE_SCOPES,
+        callback: (res) => {
+          if (res.error || !res.access_token) {
+            finish(() =>
+              reject(
+                new Error(
+                  res.error_description ||
+                    (res.error === 'access_denied'
+                      ? 'Google Drive permission was denied. Please allow access to continue.'
+                      : 'Could not authorize Google Drive. Please reconnect in Settings.'),
+                ),
+              ),
+            );
+            return;
+          }
+          const expiresInSec = Math.max(60, Number(res.expires_in) || 3600);
+          cachedAccessToken = res.access_token;
+          tokenExpiryTime = Date.now() + expiresInSec * 1000;
+          persistToken(cachedAccessToken, tokenExpiryTime);
+          finish(() => resolve(cachedAccessToken!));
+        },
+        error_callback: (err) => {
+          finish(() =>
+            reject(
+              new Error(
+                err?.type === 'popup_closed'
+                  ? 'Google Drive sign-in window was closed before completing.'
+                  : err?.type === 'popup_failed_to_open'
+                    ? 'Google Drive sign-in popup was blocked. Please allow popups or reconnect in Settings.'
+                    : err?.message || 'Google Drive authorization failed. Please reconnect in Settings.',
+              ),
+            ),
+          );
+        },
+      });
+
+      client.requestAccessToken({ prompt: interactive ? '' : 'none' });
+    } catch (err) {
+      finish(() =>
+        reject(err instanceof Error ? err : new Error('Failed to start Google Drive authorization.')),
+      );
     }
   });
-  return inFlightRequest;
 }
 
 export async function fetchWorkspaceApi<T = unknown>(
   url: string,
+  token: string,
   init: RequestInit = {},
-  options: { interactive?: boolean } = { interactive: true }
 ): Promise<T> {
-  const token = await getAccessToken({ interactive: options.interactive });
-  const headers = new Headers(init.headers || {});
+  const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
-  if (init.body && !(init.body instanceof Blob) && !(init.body instanceof ArrayBuffer) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
 
-  const res = await fetch(url, { ...init, headers });
-  if (res.status === 401) {
-    clearAccessToken();
-    throw new Error('Your Google Drive session expired. Please reconnect in Settings.');
-  }
+  const res = await fetch(url, {
+    ...init,
+    headers,
+  });
+
   if (!res.ok) {
+    if (res.status === 401) {
+      clearAccessToken();
+      throw new Error('Your Google Drive session expired. Please reconnect in Settings.');
+    }
     if (res.status === 403) {
       throw new Error('Google Drive access needs attention. Please check permissions in Settings.');
     }
     if (res.status === 404) {
-      throw new Error('File was not found in Google Drive.');
+      throw new Error('The requested Google Drive file or folder was not found.');
     }
-    throw new Error('Storage connection needs attention. Please try again.');
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Google Drive request failed (${res.status}): ${detail || res.statusText}`);
   }
-  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  return (await res.json()) as T;
 }
