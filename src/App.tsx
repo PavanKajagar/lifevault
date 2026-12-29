@@ -169,6 +169,21 @@ export default function App() {
       .catch(() => null);
   }, []);
 
+  // Lock background scroll and allow Escape to close mobile More drawer
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
   // Auth listener & scoped Firestore subscriptions
   useEffect(() => {
     normalizeLocalhostForAuth();
@@ -1156,51 +1171,193 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-slate-200 bg-white/95 py-2 backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-navy-900/95">
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-slate-200 bg-white/95 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-navy-900/95"
+      >
         {([
           { id: 'dashboard', label: 'Home', icon: 'LayoutDashboard' },
           { id: 'documents', label: 'Files', icon: 'FolderOpen' },
         ] as const).map((it) => (
-          <button key={it.id} onClick={() => { setNav(it.id); setSearchQuery(''); }} className={`flex flex-col items-center gap-0.5 px-3 text-[10px] font-semibold ${nav === it.id ? 'text-teal-600' : 'text-slate-500'}`}>
+          <button
+            type="button"
+            key={it.id}
+            onClick={() => {
+              setNav(it.id);
+              setSearchQuery('');
+              setMobileMenuOpen(false);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex min-w-[56px] flex-col items-center gap-0.5 px-3 py-0.5 text-[10px] font-semibold transition ${
+              nav === it.id && !mobileMenuOpen ? 'text-teal-600 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
             <NavIcon name={it.icon} className="h-5 w-5" />
             {it.label}
           </button>
         ))}
-        <button onClick={() => setUploadCtx({ dept: 'documents' })} className="flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-lg">
+        <button
+          type="button"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setUploadCtx({ dept: nav === 'dashboard' || nav === 'archive' || nav === 'settings' || nav === 'reminders' || nav === 'favourites' || nav === 'family' ? 'documents' : nav });
+          }}
+          aria-label="Quick Upload"
+          className="flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-lg transition active:scale-95"
+        >
           <UploadCloud className="h-5 w-5" />
         </button>
-        <button onClick={() => { setNav('reminders'); setSearchQuery(''); }} className={`flex flex-col items-center gap-0.5 px-3 text-[10px] font-semibold ${nav === 'reminders' ? 'text-teal-600' : 'text-slate-500'}`}>
+        <button
+          type="button"
+          onClick={() => {
+            setNav('reminders');
+            setSearchQuery('');
+            setMobileMenuOpen(false);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex min-w-[56px] flex-col items-center gap-0.5 px-3 py-0.5 text-[10px] font-semibold transition ${
+            nav === 'reminders' && !mobileMenuOpen ? 'text-teal-600 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
           <Bell className="h-5 w-5" />
           Alerts
         </button>
-        <button onClick={() => setMobileMenuOpen(true)} className="flex flex-col items-center gap-0.5 px-3 text-[10px] font-semibold text-slate-500">
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((prev) => !prev)}
+          aria-label="More departments and settings"
+          aria-expanded={mobileMenuOpen}
+          aria-controls="mobile-more-drawer"
+          className={`flex min-w-[56px] flex-col items-center gap-0.5 px-3 py-0.5 text-[10px] font-semibold transition ${
+            mobileMenuOpen || !['dashboard', 'documents', 'reminders'].includes(nav)
+              ? 'text-teal-600 dark:text-teal-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
           <Menu className="h-5 w-5" />
           More
         </button>
       </nav>
 
-      {/* Mobile Drawer */}
+      {/* Mobile More Drawer (separate fixed backdrop + drawer layers for reliable mobile scrolling & touch) */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-navy-950/60 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative flex w-72 max-w-[82vw] flex-col bg-navy-900 text-slate-100 shadow-2xl">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-              <div className="flex items-center gap-2.5"><VaultLogo className="h-8 w-8" /><span className="font-extrabold">LIFEVAULT</span></div>
-              <button onClick={() => setMobileMenuOpen(false)}><X className="h-5 w-5" /></button>
+        <div className="fixed inset-0 z-[60] lg:hidden" role="dialog" aria-modal="true" aria-label="LifeVault navigation menu">
+          <div
+            className="fixed inset-0 bg-navy-950/70 backdrop-blur-sm transition-opacity"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside
+            id="mobile-more-drawer"
+            className="fixed inset-y-0 left-0 z-[70] flex h-[100dvh] w-80 max-w-[85vw] flex-col bg-navy-900 text-slate-100 shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <VaultLogo className="h-8 w-8 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold tracking-tight text-white">LIFEVAULT</p>
+                  <p className="text-[10px] font-medium text-teal-400">All Departments & Settings</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close menu"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 hover:bg-navy-800 hover:text-white active:bg-navy-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-0.5">
-              {NAV_ITEMS.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => { setNav(item.id); setSearchQuery(''); setMobileMenuOpen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${nav === item.id ? 'bg-teal-600/20 text-teal-300' : 'text-slate-300'}`}
-                >
-                  <NavIcon name={item.icon} className="h-4 w-4" />
-                  {item.label}
-                </button>
+
+            <nav
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+            >
+              {(['core', 'departments', 'system'] as const).map((group) => (
+                <div key={group} className={group !== 'core' ? 'mt-4 border-t border-slate-800/80 pt-3' : ''}>
+                  <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {group === 'core' ? 'Overview' : group === 'departments' ? 'Departments' : 'Vault'}
+                  </p>
+                  <div className="space-y-0.5">
+                    {NAV_ITEMS.filter((i) => i.group === group).map((item) => {
+                      const active = nav === item.id && !searchQuery;
+                      return (
+                        <button
+                          type="button"
+                          key={item.id}
+                          onClick={() => {
+                            setNav(item.id);
+                            setSearchQuery('');
+                            setMobileMenuOpen(false);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition active:scale-[0.99] ${
+                            active
+                              ? 'bg-teal-600/20 text-teal-300 ring-1 ring-teal-500/30'
+                              : 'text-slate-200 hover:bg-navy-800 active:bg-navy-800'
+                          }`}
+                        >
+                          <NavIcon name={item.icon} className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               ))}
+            </nav>
+
+            <div className="shrink-0 space-y-2.5 border-t border-slate-800 bg-navy-950/60 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-navy-800 py-2 text-xs font-semibold text-slate-200 hover:bg-navy-700"
+                >
+                  {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+                </button>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setIsLocked(true);
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-navy-800 py-2 text-xs font-semibold text-slate-200 hover:bg-navy-700"
+                  >
+                    <Lock className="h-3.5 w-3.5" /> Lock Vault
+                  </button>
+                )}
+              </div>
+              {user ? (
+                <div className="flex items-center gap-2.5 rounded-xl bg-navy-800/70 px-3 py-2">
+                  {user.photoURL ? (
+                    <img src={user.photoURL} alt="User" className="h-8 w-8 rounded-full" />
+                  ) : (
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-teal-600 text-xs font-bold text-white">
+                      {(user.displayName || 'U').slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-white">{user.displayName || 'Owner'}</p>
+                    <p className="truncate text-[10px] text-slate-400">{user.email}</p>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleSignIn();
+                  }}
+                  className="w-full rounded-xl bg-teal-600 py-2.5 text-xs font-semibold text-white hover:bg-teal-500 active:bg-teal-700"
+                >
+                  Sign in with Google
+                </button>
+              )}
             </div>
-          </div>
+          </aside>
         </div>
       )}
 
