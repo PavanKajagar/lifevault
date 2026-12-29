@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { toUserFriendlyMessage, type ErrorContext } from './utils/errors';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -32,28 +33,47 @@ export interface FirestoreErrorInfo {
   };
 }
 
+function mapOperationToContext(op: OperationType): ErrorContext {
+  switch (op) {
+    case OperationType.WRITE:
+    case OperationType.CREATE:
+      return 'upload';
+    case OperationType.UPDATE:
+      return 'update';
+    case OperationType.DELETE:
+      return 'delete';
+    case OperationType.GET:
+    case OperationType.LIST:
+      return 'preview';
+    default:
+      return 'general';
+  }
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
   const u = auth.currentUser;
+  // Structured log stays strictly in console (never rendered as raw JSON to users)
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     operationType,
     path,
     authInfo: {
-      userId: u?.uid,
-      email: u?.email,
-      emailVerified: u?.emailVerified,
-      isAnonymous: u?.isAnonymous,
-      tenantId: u?.tenantId,
+      userId: u?.uid ?? null,
+      email: u?.email ?? null,
+      emailVerified: u?.emailVerified ?? null,
+      isAnonymous: u?.isAnonymous ?? null,
+      tenantId: u?.tenantId ?? null,
       providerInfo:
         u?.providerData?.map((p) => ({ providerId: p.providerId, email: p.email })) || [],
     },
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Vault operation failed:', errInfo.operationType, errInfo.path, errInfo.error);
+  const friendly = toUserFriendlyMessage(error, mapOperationToContext(operationType));
+  throw new Error(friendly);
 }
 
 export function getStandaloneLocalhostUrl(): string {

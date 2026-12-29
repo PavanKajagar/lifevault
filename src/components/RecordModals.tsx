@@ -129,14 +129,16 @@ export const TravelModal: React.FC<{
   const [coachOrSeat, setCoachOrSeat] = useState(initial?.coachOrSeat || '');
   const [passengers, setPassengers] = useState(initial?.passengers || '');
   const [baggage, setBaggage] = useState(initial?.baggage || '');
+  const [status, setStatus] = useState<NonNullable<TravelBooking['status']>>(initial?.status || 'upcoming');
   const [cancellationInfo, setCancellationInfo] = useState(initial?.cancellationInfo || '');
+  const [refundDetails, setRefundDetails] = useState(initial?.refundDetails || '');
   const [familyMemberId, setFamilyMemberId] = useState(initial?.familyMemberId || '');
   const [linkedDocId, setLinkedDocId] = useState(initial?.linkedDocId || '');
   const [notes, setNotes] = useState(initial?.notes || '');
   const [saving, setSaving] = useState(false);
 
   return (
-    <ModalFrame title={initial ? 'Edit Travel Record' : 'Add Travel Booking'} subtitle="Manual booking record — no live PNR/airline API connected." onClose={onClose}>
+    <ModalFrame title={initial ? 'Edit Travel Record' : 'Add Travel Booking'} subtitle="Manual booking record — train, bus, flight, hotel, visa & refunds." onClose={onClose}>
       <form
         className="space-y-3"
         onSubmit={async (e) => {
@@ -147,7 +149,8 @@ export const TravelModal: React.FC<{
               mode, title: title.trim(), bookingRef: bookingRef.trim(), carrierName: carrierName.trim(),
               carrierNumber: carrierNumber.trim(), origin: origin.trim(), destination: destination.trim(),
               departureDate, arrivalDate, coachOrSeat: coachOrSeat.trim(), passengers: passengers.trim(),
-              baggage: baggage.trim(), cancellationInfo: cancellationInfo.trim(), notes: notes.trim(),
+              baggage: baggage.trim(), status, cancellationInfo: cancellationInfo.trim(),
+              refundDetails: refundDetails.trim(), notes: notes.trim(),
               familyMemberId, linkedDocId,
             });
             onClose();
@@ -166,8 +169,18 @@ export const TravelModal: React.FC<{
               <option value="other">Other (Hotel / Visa / Tour)</option>
             </select>
           </div>
+          <div>
+            <label className="vault-label">Booking Status</label>
+            <select value={status} onChange={(e) => setStatus(e.target.value as NonNullable<TravelBooking['status']>)} className="vault-input">
+              <option value="upcoming">Upcoming</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="refunded">Refunded</option>
+            </select>
+          </div>
           <div><label className="vault-label">PNR / Booking Ref</label><input value={bookingRef} onChange={(e) => setBookingRef(e.target.value)} className="vault-input font-mono" /></div>
-          <div className="sm:col-span-2"><label className="vault-label">Journey / Booking Title *</label><input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g., Bengaluru to Mysuru Express" className="vault-input" /></div>
+          <div><label className="vault-label">Journey / Booking Title *</label><input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g., Bengaluru to Mysuru Express" className="vault-input" /></div>
           <div><label className="vault-label">{mode === 'flight' ? 'Airline' : mode === 'train' ? 'Train Name' : 'Operator / Hotel'}</label><input value={carrierName} onChange={(e) => setCarrierName(e.target.value)} className="vault-input" /></div>
           <div><label className="vault-label">{mode === 'flight' ? 'Flight No.' : mode === 'train' ? 'Train No.' : 'Ref / Room No.'}</label><input value={carrierNumber} onChange={(e) => setCarrierNumber(e.target.value)} className="vault-input font-mono" /></div>
           <div><label className="vault-label">Boarding / Origin</label><input value={origin} onChange={(e) => setOrigin(e.target.value)} className="vault-input" /></div>
@@ -192,7 +205,10 @@ export const TravelModal: React.FC<{
             </select>
           </div>
         </div>
-        <div><label className="vault-label">Cancellation Info</label><input value={cancellationInfo} onChange={(e) => setCancellationInfo(e.target.value)} className="vault-input" /></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label className="vault-label">Cancellation Info</label><input value={cancellationInfo} onChange={(e) => setCancellationInfo(e.target.value)} className="vault-input" /></div>
+          <div><label className="vault-label">Refund Details</label><input value={refundDetails} onChange={(e) => setRefundDetails(e.target.value)} placeholder="e.g., ₹840 credited" className="vault-input" /></div>
+        </div>
         <div><label className="vault-label">Notes</label><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="vault-input" /></div>
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" onClick={onClose} className="vault-btn-secondary">Cancel</button>

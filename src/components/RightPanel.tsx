@@ -19,6 +19,7 @@ interface Props {
   examRecords: ExamRecord[];
   usedBytes: number;
   quotaBytes: number;
+  storageLabel: string;
   onNavigate: (s: NavSection) => void;
   onOpenReminderModal: () => void;
   onOpenDoc: (d: DocumentRecord) => void;
@@ -31,6 +32,7 @@ export const RightPanel: React.FC<Props> = ({
   examRecords,
   usedBytes,
   quotaBytes,
+  storageLabel,
   onNavigate,
   onOpenReminderModal,
   onOpenDoc,
@@ -51,6 +53,7 @@ export const RightPanel: React.FC<Props> = ({
 
   const upcomingTrips = travelBookings
     .filter((t) => {
+      if (t.status === 'cancelled' || t.status === 'refunded') return false;
       const d = daysUntil(t.departureDate);
       return d !== null && d >= 0;
     })
@@ -73,7 +76,7 @@ export const RightPanel: React.FC<Props> = ({
   return (
     <aside className="hidden w-80 shrink-0 flex-col gap-4 border-l border-slate-200/80 bg-white/60 p-4 backdrop-blur-sm dark:border-slate-800/80 dark:bg-navy-900/50 xl:flex">
       {/* Storage */}
-      <div className="vault-card p-4">
+      <button onClick={() => onNavigate('settings')} className="vault-card-interactive p-4 text-left">
         <div className="mb-2 flex items-center justify-between">
           <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             <HardDrive className="h-3.5 w-3.5 text-teal-600" /> Vault Storage
@@ -87,7 +90,8 @@ export const RightPanel: React.FC<Props> = ({
           <span>{formatBytes(usedBytes)} used</span>
           <span>{formatBytes(Math.max(0, quotaBytes - usedBytes))} free</span>
         </div>
-      </div>
+        <p className="mt-1.5 text-[11px] font-medium text-teal-700 dark:text-teal-400">{storageLabel}</p>
+      </button>
 
       {/* Expiring Alerts */}
       <div className="vault-card p-4">

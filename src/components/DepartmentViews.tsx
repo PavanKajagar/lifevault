@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   Bell,
   BookOpenCheck,
   Briefcase,
@@ -18,6 +19,7 @@ import {
   Image as ImageIcon,
   Landmark,
   MapPin,
+  PenTool,
   Pin,
   Plane,
   Plus,
@@ -31,10 +33,12 @@ import {
 } from 'lucide-react';
 import {
   CAREER_CATEGORIES,
+  CERTIFICATES_CATEGORIES,
   EDUCATION_TREE,
   EXAM_DOC_TYPES,
   FAMILY_PROFILE_FOLDERS,
   FINANCE_CATEGORIES,
+  HANDWRITTEN_CATEGORIES,
   IDENTITY_CATEGORIES,
   MEDICAL_CATEGORIES,
   PERSONAL_CATEGORIES,
@@ -448,7 +452,20 @@ export const TravelView: React.FC<
                     </div>
                   </div>
                   <div className="flex gap-1">
-                    {dLeft !== null && dLeft >= 0 && <span className="vault-badge bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300">{dLeft === 0 ? 'Today' : `In ${dLeft}d`}</span>}
+                    {b.status && (
+                      <span className={`vault-badge capitalize ${
+                        b.status === 'cancelled'
+                          ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                          : b.status === 'refunded'
+                            ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                            : b.status === 'completed'
+                              ? 'bg-slate-100 text-slate-600 dark:bg-navy-800 dark:text-slate-300'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                      }`}>{b.status}</span>
+                    )}
+                    {dLeft !== null && dLeft >= 0 && b.status !== 'cancelled' && b.status !== 'refunded' && (
+                      <span className="vault-badge bg-cyan-50 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300">{dLeft === 0 ? 'Today' : `In ${dLeft}d`}</span>
+                    )}
                     <button onClick={() => p.onEditBooking(b)} className="rounded p-1 text-slate-400 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
                     <button onClick={() => p.onDeleteBooking(b)} className="rounded p-1 text-slate-400 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
                   </div>
@@ -458,6 +475,8 @@ export const TravelView: React.FC<
                   <div><span className="text-slate-400">Date:</span> {formatDate(b.departureDate)}</div>
                   {b.bookingRef && <div><span className="text-slate-400">PNR/Ref:</span> <span className="font-mono font-semibold">{b.bookingRef}</span></div>}
                   {b.coachOrSeat && <div><span className="text-slate-400">Seat:</span> {b.coachOrSeat}</div>}
+                  {b.passengers && <div className="col-span-2"><span className="text-slate-400">Passengers:</span> {b.passengers}</div>}
+                  {b.refundDetails && <div className="col-span-2 text-amber-700 dark:text-amber-300"><span className="text-slate-400">Refund:</span> {b.refundDetails}</div>}
                 </div>
                 {linked && (
                   <button onClick={() => p.onOpenDoc(linked)} className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400">
@@ -577,7 +596,7 @@ export const ExamsView: React.FC<
 
 export const GenericDeptView: React.FC<
   CommonDocHandlers & {
-    department: 'finance' | 'career' | 'photos';
+    department: 'finance' | 'career' | 'photos' | 'certificates' | 'handwritten';
     title: string;
     subtitle: string;
     icon: React.ReactNode;
@@ -837,4 +856,125 @@ export const RemindersCalendarView: React.FC<{
   );
 };
 
-export { CAREER_CATEGORIES, FINANCE_CATEGORIES, PERSONAL_CATEGORIES, PHOTOS_CATEGORIES, Briefcase, ImageIcon, Landmark };
+export const HandwrittenNotesView: React.FC<
+  CommonDocHandlers & {
+    notes: PersonalNote[];
+    onAddNote: () => void;
+    onEditNote: (n: PersonalNote) => void;
+    onDeleteNote: (n: PersonalNote) => void;
+    onTogglePin: (n: PersonalNote) => void;
+  }
+> = (p) => {
+  const [cat, setCat] = useState('All');
+  const docs = p.documents.filter(
+    (d) => !d.isTrashed && !d.isArchived && (d.department === 'handwritten' || d.department === 'notes')
+  );
+  const shown = cat === 'All' ? docs : docs.filter((d) => d.category === cat);
+  const sortedNotes = [...p.notes].sort(
+    (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.updatedAt.localeCompare(a.updatedAt)
+  );
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      <SectionHeader
+        title="Handwritten Notes & Archive"
+        subtitle="Upload scanned handwritten notes, photos, and PDFs organized by subject, topic, tags, and searchable OCR text."
+        icon={<PenTool className="h-5 w-5" />}
+        actions={
+          <>
+            <button onClick={() => p.onNewFolder('handwritten')} className="vault-btn-secondary py-2 text-xs">
+              <FolderPlus className="h-4 w-4" /> Subject Folder
+            </button>
+            <button onClick={() => p.onOpenUpload('handwritten', cat === 'All' ? undefined : cat)} className="vault-btn-primary py-2 text-xs">
+              <UploadCloud className="h-4 w-4" /> Upload Scan / PDF
+            </button>
+            <button onClick={p.onAddNote} className="vault-btn-navy py-2 text-xs">
+              <Plus className="h-4 w-4" /> Text Note
+            </button>
+          </>
+        }
+      />
+
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {['All', ...HANDWRITTEN_CATEGORIES].map((c) => (
+          <button
+            key={c}
+            onClick={() => setCat(c)}
+            className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${
+              cat === c
+                ? 'bg-navy-900 text-white dark:bg-teal-600'
+                : 'border border-slate-200 bg-white dark:border-slate-700 dark:bg-navy-850'
+            }`}
+          >
+            {c}
+          </button>
+        ))}
+      </div>
+
+      {p.folders.filter((f) => f.department === 'handwritten').length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {p.folders
+            .filter((f) => f.department === 'handwritten')
+            .map((f) => (
+              <span key={f.id} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium dark:border-slate-700 dark:bg-navy-850">
+                <FolderPlus className="h-3.5 w-3.5 text-teal-600" /> {f.name}
+              </span>
+            ))}
+        </div>
+      )}
+
+      <DocumentList
+        title="Scanned Handwritten Notes & PDFs"
+        documents={shown}
+        familyMembers={p.familyMembers}
+        onOpenDoc={p.onOpenDoc}
+        onUploadClick={() => p.onOpenUpload('handwritten')}
+        onToggleFavourite={p.onToggleFavourite}
+        onArchive={p.onArchive}
+        onDelete={p.onDeleteDoc}
+        onBulkExport={p.onBulkExport}
+      />
+
+      {sortedNotes.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-sm font-bold text-navy-900 dark:text-white">Personal Quick Notes</h3>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {sortedNotes.map((n) => (
+              <div key={n.id} className="vault-card flex flex-col justify-between p-4">
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-bold text-navy-900 dark:text-white">{n.title}</p>
+                    <div className="flex gap-1">
+                      <button onClick={() => p.onTogglePin(n)} className="rounded p-1 hover:bg-slate-100"><Pin className={`h-3.5 w-3.5 ${n.isPinned ? 'text-teal-600' : 'text-slate-400'}`} /></button>
+                      <button onClick={() => p.onEditNote(n)} className="rounded p-1 text-slate-400 hover:bg-slate-100"><Edit3 className="h-3.5 w-3.5" /></button>
+                      <button onClick={() => p.onDeleteNote(n)} className="rounded p-1 text-slate-400 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                    </div>
+                  </div>
+                  <p className="mt-2 line-clamp-4 whitespace-pre-wrap text-xs text-slate-600 dark:text-slate-300">{n.content}</p>
+                </div>
+                <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>{n.folder || 'Personal'}</span>
+                  <span>{formatDate(n.updatedAt)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export {
+  CAREER_CATEGORIES,
+  CERTIFICATES_CATEGORIES,
+  FINANCE_CATEGORIES,
+  HANDWRITTEN_CATEGORIES,
+  PERSONAL_CATEGORIES,
+  PHOTOS_CATEGORIES,
+  Award,
+  Briefcase,
+  ImageIcon,
+  Landmark,
+  PenTool,
+};

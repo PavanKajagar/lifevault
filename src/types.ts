@@ -1,16 +1,18 @@
 export type NavSection =
   | 'dashboard'
-  | 'documents'
   | 'education'
   | 'identity'
-  | 'medical'
   | 'family'
+  | 'medical'
+  | 'finance'
   | 'travel'
   | 'exams'
-  | 'finance'
   | 'career'
-  | 'property'
   | 'photos'
+  | 'handwritten'
+  | 'property'
+  | 'certificates'
+  | 'documents'
   | 'notes'
   | 'reminders'
   | 'favourites'
@@ -18,6 +20,8 @@ export type NavSection =
   | 'settings';
 
 export type Visibility = 'private' | 'shared' | 'restricted';
+
+export type StorageProvider = 'firestore' | 'gdrive';
 
 export type DepartmentKey =
   | 'documents'
@@ -31,6 +35,8 @@ export type DepartmentKey =
   | 'career'
   | 'property'
   | 'photos'
+  | 'handwritten'
+  | 'certificates'
   | 'notes';
 
 export interface UserSettings {
@@ -42,6 +48,7 @@ export interface UserSettings {
   revealSeconds: number;
   theme: 'light' | 'dark' | 'system';
   storageQuotaBytes: number;
+  preferredStorageProvider?: StorageProvider;
   updatedAt: string;
 }
 
@@ -97,6 +104,11 @@ export interface DocumentRecord {
   remarks?: string;
   tags?: string[];
   ocrText?: string;
+  storageProvider?: StorageProvider;
+  driveFileId?: string;
+  driveBackFileId?: string;
+  driveWebViewLink?: string;
+  thumbnailDataUrl?: string;
   chunkCount: number;
   backFileName?: string;
   backMimeType?: string;
@@ -109,6 +121,7 @@ export interface DocumentRecord {
   trashedAt?: string;
   visibility: Visibility;
   sharedWithEmails?: string[];
+  sharedWithEditorEmails?: string[];
   hospitalOrLab?: string;
   doctorName?: string;
   companyName?: string;
@@ -133,6 +146,8 @@ export interface DocumentVersion {
   createdAt: string;
 }
 
+export type TravelBookingStatus = 'upcoming' | 'confirmed' | 'completed' | 'cancelled' | 'refunded';
+
 export interface TravelBooking {
   id: string;
   ownerId: string;
@@ -148,7 +163,9 @@ export interface TravelBooking {
   coachOrSeat?: string;
   passengers?: string;
   baggage?: string;
+  status?: TravelBookingStatus;
   cancellationInfo?: string;
+  refundDetails?: string;
   notes?: string;
   familyMemberId?: string;
   linkedDocId?: string;
@@ -227,4 +244,5 @@ export interface Capabilities {
   signedDownloadLinksReady: boolean;
   storageEngine: string;
   maxFileSizeBytes: number;
+  driveMaxFileSizeBytes?: number;
 }

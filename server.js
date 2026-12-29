@@ -175,8 +175,9 @@ app.get('/api/capabilities', (req, res) => {
     scheduledCloudBackupConfigured: false,
     livePnrApiConfigured: false,
     signedDownloadLinksReady: adminReady,
-    storageEngine: 'private-firestore-chunks',
-    maxFileSizeBytes: 10 * 1024 * 1024,
+    storageEngine: 'hybrid-firestore-and-gdrive',
+    maxFileSizeBytes: 25 * 1024 * 1024,
+    driveMaxFileSizeBytes: 5 * 1024 * 1024 * 1024,
   });
 });
 
@@ -187,7 +188,7 @@ app.post('/api/ai/classify', requireAuth, async (req, res) => {
 
   if (GEMINI_API_KEY) {
     try {
-      const prompt = `Classify this personal/family vault document for an Indian user. Return ONLY valid JSON with keys: department (one of: education, identity, medical, travel, exams, finance, career, property, photos, notes, documents), category (short string), subCategory (short string), title (clean human title), isSensitive (boolean), documentDate (YYYY-MM-DD or empty), expiryDate (YYYY-MM-DD or empty), issuingAuthority (string or empty), confidence (0..1). Do NOT diagnose diseases or store passwords/PINs/CVVs/OTPs.
+      const prompt = `Classify this personal/family vault document for an Indian user. Return ONLY valid JSON with keys: department (one of: education, identity, medical, travel, exams, finance, career, property, photos, handwritten, certificates, notes, documents), category (short string), subCategory (short string), title (clean human title), isSensitive (boolean), documentDate (YYYY-MM-DD or empty), expiryDate (YYYY-MM-DD or empty), issuingAuthority (string or empty), confidence (0..1). Do NOT diagnose diseases or store passwords/PINs/CVVs/OTPs.
 Filename: ${safeName}
 MIME: ${String(mimeType).slice(0, 80)}
 Extracted text:
@@ -208,7 +209,7 @@ ${trimmedText}`;
         const data = await response.json();
         const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const parsed = JSON.parse(raw);
-        const validDepts = new Set(['documents', 'education', 'identity', 'medical', 'family', 'travel', 'exams', 'finance', 'career', 'property', 'photos', 'notes']);
+        const validDepts = new Set(['documents', 'education', 'identity', 'medical', 'family', 'travel', 'exams', 'finance', 'career', 'property', 'photos', 'handwritten', 'certificates', 'notes']);
         return res.json({
           department: typeof parsed.department === 'string' && validDepts.has(parsed.department) ? parsed.department : 'documents',
           category: typeof parsed.category === 'string' ? parsed.category.slice(0, 120) : 'General Document',
@@ -248,9 +249,10 @@ app.post('/api/documents/:docId/download-link', requireAuth, async (req, res) =>
     const uid = req.user.uid;
     const email = (req.user.email || '').toLowerCase();
     const emailVerified = req.user.email_verified === true;
-    const sharedEmails = Array.isArray(docData.sharedWithEmails)
-      ? docData.sharedWithEmails.map((e) => String(e).toLowerCase())
-      : [];
+    const sharedEmails = [
+      ...(Array.isArray(docData.sharedWithEmails) ? docData.sharedWithEmails : []),
+      ...(Array.isArray(docData.sharedWithEditorEmails) ? docData.sharedWithEditorEmails : []),
+    ].map((e) => String(e).toLowerCase());
     const allowed =
       docData.ownerId === uid ||
       (emailVerified &&
@@ -290,9 +292,10 @@ app.get('/api/documents/:docId/file', async (req, res) => {
     const docData = snap.data();
 
     // Re-verify access at download time so revocation takes effect immediately
-    const sharedEmails = Array.isArray(docData.sharedWithEmails)
-      ? docData.sharedWithEmails.map((e) => String(e).toLowerCase())
-      : [];
+    const sharedEmails = [
+      ...(Array.isArray(docData.sharedWithEmails) ? docData.sharedWithEmails : []),
+      ...(Array.isArray(docData.sharedWithEditorEmails) ? docData.sharedWithEditorEmails : []),
+    ].map((e) => String(e).toLowerCase());
     const stillAllowed =
       docData.ownerId === payload.uid ||
       (payload.emailVerified === true &&

@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Archive,
+  Award,
   Bell,
   BookOpenCheck,
   Briefcase,
@@ -12,6 +13,7 @@ import {
   Image,
   Landmark,
   LayoutDashboard,
+  PenTool,
   Plane,
   Settings,
   ShieldCheck,
@@ -47,6 +49,8 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Briefcase,
   Home,
   Image,
+  PenTool,
+  Award,
   StickyNote,
   Bell,
   Star,

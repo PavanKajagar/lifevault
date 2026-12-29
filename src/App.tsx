@@ -40,7 +40,12 @@ import {
   normalizeLocalhostForAuth,
   OperationType,
 } from './firebase';
-import { CHUNK_RAW_BYTES, DEFAULT_VAULT_QUOTA_BYTES, NAV_ITEMS } from './constants';
+import {
+  APP_NAME,
+  CHUNK_RAW_BYTES,
+  DEFAULT_VAULT_QUOTA_BYTES,
+  NAV_ITEMS,
+} from './constants';
 import type {
   ActivityLog,
   Capabilities,
@@ -59,9 +64,31 @@ import {
   deleteSingleDocSafe,
   deleteTrailingChunks,
   exportVaultAsZip,
+  formatBytes,
+  generateImageThumbnailDataUrl,
   removeDocumentRecord,
   uploadFileChunks,
 } from './utils/fileStorage';
+import {
+  clearAccessToken,
+  getAccessToken,
+  hasValidAccessToken,
+  initGoogleAuth,
+  isGoogleDriveConfigured,
+  revokeAccessToken,
+} from './services/googleAuth';
+import {
+  clearDriveCache,
+  getDriveQuota,
+  uploadFileResumableToDrive,
+  type DriveStorageQuota,
+} from './services/googleDrive';
+import {
+  normalizeMimeType,
+  sanitizeEmailList,
+  toUserFriendlyMessage,
+  truncateUtf8Bytes,
+} from './utils/errors';
 import { NavIcon, VaultLogo } from './components/Logo';
 import { DashboardView } from './components/DashboardView';
 import { DocumentList } from './components/DocumentList';
@@ -70,12 +97,15 @@ import { DocumentViewerModal } from './components/DocumentViewerModal';
 import { RightPanel } from './components/RightPanel';
 import { SettingsView } from './components/SettingsView';
 import {
+  Award,
   CAREER_CATEGORIES,
+  CERTIFICATES_CATEGORIES,
   EducationView,
   ExamsView,
   FamilyView,
   FINANCE_CATEGORIES,
   GenericDeptView,
+  HandwrittenNotesView,
   IdentityView,
   MedicalView,
   NotesPersonalView,
@@ -100,6 +130,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   revealSeconds: 30,
   theme: 'light',
   storageQuotaBytes: DEFAULT_VAULT_QUOTA_BYTES,
+  preferredStorageProvider: 'firestore',
   updatedAt: new Date().toISOString(),
 };
 
@@ -123,7 +154,8 @@ export default function App() {
 
   // Firestore-backed live collections
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
-  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [ownedDocuments, setOwnedDocuments] = useState<DocumentRecord[]>([]);
+  const [sharedDocuments, setSharedDocuments] = useState<DocumentRecord[]>([]);
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [travelBookings, setTravelBookings] = useState<TravelBooking[]>([]);
@@ -133,9 +165,14 @@ export default function App() {
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
 
+  // Google Drive connection state (token lives in-memory inside googleAuth.ts only)
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveQuota, setDriveQuota] = useState<DriveStorageQuota | null>(null);
+
   // Modals & UI states
   const [uploadCtx, setUploadCtx] = useState<{ dept?: string; cat?: string; memberId?: string } | null>(null);
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<DocumentRecord | null>(null);
   const [memberModal, setMemberModal] = useState<{ open: boolean; item?: FamilyMember | null }>({ open: false });
   const [travelModal, setTravelModal] = useState<{ open: boolean; item?: TravelBooking | null; mode?: TravelBooking['mode'] }>({ open: false });
   const [examModal, setExamModal] = useState<{ open: boolean; item?: ExamRecord | null }>({ open: false });
@@ -145,10 +182,51 @@ export default function App() {
   const [archiveTab, setArchiveTab] = useState<'archived' | 'trash'>('archived');
   const [toast, setToast] = useState<string | null>(null);
 
+  const documents = useMemo(() => {
+    const map = new Map<string, DocumentRecord>();
+    ownedDocuments.forEach((d) => map.set(d.id, d));
+    sharedDocuments.forEach((d) => {
+      if (!map.has(d.id)) map.set(d.id, d);
+    });
+    return Array.from(map.values());
+  }, [ownedDocuments, sharedDocuments]);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4200);
   }, []);
+
+  const refreshDriveQuota = useCallback(async (interactive = false) => {
+    if (!isGoogleDriveConfigured()) return;
+    try {
+      const q = await getDriveQuota(interactive);
+      if (q) {
+        setDriveQuota(q);
+        setDriveConnected(true);
+      }
+    } catch {
+      if (!hasValidAccessToken()) {
+        setDriveConnected(false);
+        setDriveQuota(null);
+      }
+    }
+  }, []);
+
+  const handleConnectDrive = useCallback(async () => {
+    initGoogleAuth();
+    await getAccessToken({ interactive: true });
+    setDriveConnected(true);
+    await refreshDriveQuota(false);
+    showToast('Google Drive connected for scalable resumable storage.');
+  }, [refreshDriveQuota, showToast]);
+
+  const handleDisconnectDrive = useCallback(() => {
+    revokeAccessToken();
+    clearDriveCache();
+    setDriveConnected(false);
+    setDriveQuota(null);
+    showToast('Google Drive disconnected.');
+  }, [showToast]);
 
   // Theme class
   useEffect(() => {
@@ -198,7 +276,12 @@ export default function App() {
       setUser(u);
       setAuthReady(true);
       if (!u) {
-        setDocuments([]);
+        clearAccessToken();
+        clearDriveCache();
+        setDriveConnected(false);
+        setDriveQuota(null);
+        setOwnedDocuments([]);
+        setSharedDocuments([]);
         setFamilyMembers([]);
         setFolders([]);
         setTravelBookings([]);
@@ -213,6 +296,9 @@ export default function App() {
       setAuthFallbackLink(false);
 
       const qOwner = (col: string) => query(collection(db, col), where('ownerId', '==', u.uid));
+      const safeErr = (op: OperationType, path: string) => (err: unknown) => {
+        console.warn(`Listener error on ${path}:`, op, err instanceof Error ? err.message : err);
+      };
 
       unsubs.push(
         onSnapshot(
@@ -222,42 +308,42 @@ export default function App() {
               setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<UserSettings>) });
             }
           },
-          (err) => handleFirestoreError(err, OperationType.GET, `userSettings/${u.uid}`)
+          safeErr(OperationType.GET, `userSettings/${u.uid}`)
         ),
         onSnapshot(
           qOwner('documents'),
-          (snap) => setDocuments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'documents')
+          (snap) => setOwnedDocuments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) }))),
+          safeErr(OperationType.LIST, 'documents')
         ),
         onSnapshot(
           qOwner('familyMembers'),
           (snap) => setFamilyMembers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FamilyMember, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'familyMembers')
+          safeErr(OperationType.LIST, 'familyMembers')
         ),
         onSnapshot(
           qOwner('folders'),
           (snap) => setFolders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Folder, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'folders')
+          safeErr(OperationType.LIST, 'folders')
         ),
         onSnapshot(
           qOwner('travelBookings'),
           (snap) => setTravelBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TravelBooking, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'travelBookings')
+          safeErr(OperationType.LIST, 'travelBookings')
         ),
         onSnapshot(
           qOwner('examRecords'),
           (snap) => setExamRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExamRecord, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'examRecords')
+          safeErr(OperationType.LIST, 'examRecords')
         ),
         onSnapshot(
           qOwner('reminders'),
           (snap) => setReminders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Reminder, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'reminders')
+          safeErr(OperationType.LIST, 'reminders')
         ),
         onSnapshot(
           qOwner('notes'),
           (snap) => setNotes(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PersonalNote, 'id'>) }))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'notes')
+          safeErr(OperationType.LIST, 'notes')
         ),
         onSnapshot(
           qOwner('activityLogs'),
@@ -279,9 +365,54 @@ export default function App() {
                 })
                 .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'activityLogs')
+          safeErr(OperationType.LIST, 'activityLogs')
         )
       );
+
+      // Subscribe to family-shared documents ONLY for verified emails matching rules predicate
+      if (u.emailVerified && u.email) {
+        const lowerEmail = u.email.toLowerCase();
+        const sharedByReader = new Map<string, DocumentRecord>();
+        const sharedByEditor = new Map<string, DocumentRecord>();
+        const syncShared = () => {
+          const merged = new Map<string, DocumentRecord>();
+          sharedByReader.forEach((v, k) => merged.set(k, v));
+          sharedByEditor.forEach((v, k) => merged.set(k, v));
+          setSharedDocuments(Array.from(merged.values()));
+        };
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'documents'),
+              where('visibility', '==', 'shared'),
+              where('sharedWithEmails', 'array-contains', lowerEmail)
+            ),
+            (snap) => {
+              sharedByReader.clear();
+              snap.docs.forEach((d) =>
+                sharedByReader.set(d.id, { id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) })
+              );
+              syncShared();
+            },
+            safeErr(OperationType.LIST, 'documents-shared-reader')
+          ),
+          onSnapshot(
+            query(
+              collection(db, 'documents'),
+              where('visibility', '==', 'shared'),
+              where('sharedWithEditorEmails', 'array-contains', lowerEmail)
+            ),
+            (snap) => {
+              sharedByEditor.clear();
+              snap.docs.forEach((d) =>
+                sharedByEditor.set(d.id, { id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) })
+              );
+              syncShared();
+            },
+            safeErr(OperationType.LIST, 'documents-shared-editor')
+          )
+        );
+      }
     });
 
     return () => {
@@ -394,56 +525,130 @@ export default function App() {
     });
   }, [searchQuery, documents, familyMembers]);
 
-  // Document upload handler (lossless chunked Firestore storage — parent document created FIRST)
+  // Hardened hybrid document upload handler (Private Vault DB + Google Drive resumable)
   const handleUpload = async (
     data: UploadSubmission,
-    onProgress: (pct: number, label: string) => void
+    onProgress: (pct: number, label: string, fileIndex?: number) => void
   ) => {
     const u = await ensureUser();
-    if (!u) throw new Error('Sign in required to save documents.');
+    if (!u) throw new Error('Please sign in with Google to save documents.');
     const now = new Date().toISOString();
+    const provider = data.storageProvider === 'gdrive' ? 'gdrive' : 'firestore';
+
+    // Validate optional foreign keys exist in user's own loaded collections to prevent dangling-ref permission errors
+    const safeMemberId =
+      data.familyMemberId && familyMembers.some((m) => m.id === data.familyMemberId && m.ownerId === u.uid)
+        ? data.familyMemberId
+        : '';
+    const safeFolderId =
+      data.folderId && folders.some((f) => f.id === data.folderId && f.ownerId === u.uid)
+        ? data.folderId
+        : '';
+
+    const safeEditors =
+      data.visibility === 'shared' ? sanitizeEmailList(data.sharedWithEditorEmails) : [];
     const safeShared =
       data.visibility === 'shared'
-        ? data.sharedWithEmails.map((e) => e.toLowerCase()).slice(0, 10)
+        ? Array.from(new Set([...sanitizeEmailList(data.sharedWithEmails), ...safeEditors])).slice(0, 10)
         : [];
 
     for (let i = 0; i < data.files.length; i++) {
+      if (data.signal?.aborted) {
+        const abortErr = new Error('Upload cancelled.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+
       const file = data.files[i];
       const suffix = data.files.length === 1 ? '' : ` (${i + 1})`;
-      const baseTitle = `${data.title.slice(0, 200 - suffix.length)}${suffix}`;
+      const baseTitle = truncateUtf8Bytes(`${data.title}${suffix}`, 190) || 'Untitled Document';
+      const safeFileName = truncateUtf8Bytes(file.name || 'document', 240) || 'document';
+      const safeMime = normalizeMimeType(file.type, file.name);
       const docRef = doc(collection(db, 'documents'));
-      const hash = i === 0 && data.sha256 ? data.sha256 : await computeSha256(file);
-      const expectedFrontChunks = Math.max(1, Math.ceil(file.size / CHUNK_RAW_BYTES));
+      const hash =
+        i === 0 && data.sha256 && /^[0-9a-fA-F]{64}$/.test(data.sha256)
+          ? data.sha256
+          : file.size <= 100 * 1024 * 1024
+            ? await computeSha256(file)
+            : '';
+
+      const thumbnailDataUrl = safeMime.startsWith('image/')
+        ? await generateImageThumbnailDataUrl(file, 320)
+        : '';
+
       const hasBack = i === 0 && Boolean(data.backFile);
+      const backMime = hasBack && data.backFile ? normalizeMimeType(data.backFile.type, data.backFile.name) : '';
+      const backName = hasBack && data.backFile ? truncateUtf8Bytes(data.backFile.name, 240) : '';
+
+      let driveFileId = '';
+      let driveBackFileId = '';
+      let driveWebViewLink = '';
+
+      if (provider === 'gdrive') {
+        onProgress(Math.round((i / data.files.length) * 90) + 5, `Uploading ${file.name} to Google Drive...`, i);
+        const uploaded = await uploadFileResumableToDrive({
+          file,
+          fileName: safeFileName,
+          mimeType: safeMime,
+          signal: data.signal,
+          onProgress: (cp) => {
+            const overall = Math.round(((i + cp / 100) / data.files.length) * 85) + 5;
+            onProgress(overall, `Uploading ${file.name} (${cp}%)`, i);
+          },
+        });
+        driveFileId = uploaded.fileId;
+        driveWebViewLink = uploaded.webViewLink || '';
+        setDriveConnected(true);
+        if (hasBack && data.backFile) {
+          onProgress(92, `Uploading back side ${data.backFile.name}...`, i);
+          const backUp = await uploadFileResumableToDrive({
+            file: data.backFile,
+            fileName: backName || `${safeFileName}-back`,
+            mimeType: backMime,
+            signal: data.signal,
+          });
+          driveBackFileId = backUp.fileId;
+        }
+      }
+
+      const expectedFrontChunks =
+        provider === 'firestore' ? Math.max(1, Math.ceil(file.size / CHUNK_RAW_BYTES)) : 0;
       const expectedBackChunks =
-        hasBack && data.backFile ? Math.max(1, Math.ceil(data.backFile.size / CHUNK_RAW_BYTES)) : 0;
+        provider === 'firestore' && hasBack && data.backFile
+          ? Math.max(1, Math.ceil(data.backFile.size / CHUNK_RAW_BYTES))
+          : 0;
 
       const payload: Omit<DocumentRecord, 'id'> = {
         ownerId: u.uid,
         title: baseTitle,
-        fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
+        fileName: safeFileName,
+        mimeType: safeMime,
+        sizeBytes: Math.round(file.size),
         sha256: hash,
         department: data.department,
-        category: data.category,
-        subCategory: data.subCategory,
-        familyMemberId: data.familyMemberId,
-        folderId: data.folderId,
-        documentDate: data.documentDate,
-        issueDate: data.issueDate,
-        expiryDate: data.expiryDate,
-        followUpDate: data.followUpDate,
-        issuingAuthority: data.issuingAuthority,
-        sensitiveNumber: data.sensitiveNumber,
+        category: truncateUtf8Bytes(data.category || 'General Document', 115),
+        subCategory: truncateUtf8Bytes(data.subCategory, 115),
+        familyMemberId: safeMemberId,
+        folderId: safeFolderId,
+        documentDate: data.documentDate.slice(0, 20),
+        issueDate: data.issueDate.slice(0, 20),
+        expiryDate: data.expiryDate.slice(0, 20),
+        followUpDate: data.followUpDate.slice(0, 20),
+        issuingAuthority: truncateUtf8Bytes(data.issuingAuthority, 190),
+        sensitiveNumber: truncateUtf8Bytes(data.sensitiveNumber, 95),
         isSensitive: data.isSensitive,
-        remarks: data.remarks,
-        tags: data.tags,
-        ocrText: data.ocrText,
+        remarks: truncateUtf8Bytes(data.remarks, 1900),
+        tags: data.tags.map((t) => truncateUtf8Bytes(t, 55)).filter(Boolean).slice(0, 15),
+        ocrText: truncateUtf8Bytes(data.ocrText, 38000),
+        storageProvider: provider,
+        driveFileId,
+        driveBackFileId,
+        driveWebViewLink,
+        thumbnailDataUrl,
         chunkCount: expectedFrontChunks,
-        backFileName: hasBack && data.backFile ? data.backFile.name : '',
-        backMimeType: hasBack && data.backFile ? data.backFile.type || 'application/octet-stream' : '',
-        backSizeBytes: hasBack && data.backFile ? data.backFile.size : 0,
+        backFileName: backName,
+        backMimeType: backMime,
+        backSizeBytes: hasBack && data.backFile ? Math.round(data.backFile.size) : 0,
         backChunkCount: expectedBackChunks,
         version: 1,
         isFavourite: false,
@@ -451,44 +656,54 @@ export default function App() {
         isTrashed: false,
         visibility: data.visibility,
         sharedWithEmails: safeShared,
-        hospitalOrLab: data.hospitalOrLab,
-        doctorName: data.doctorName,
-        companyName: data.companyName,
-        vehicleNumber: data.vehicleNumber,
-        academicYear: data.academicYear,
+        sharedWithEditorEmails: safeEditors,
+        hospitalOrLab: truncateUtf8Bytes(data.hospitalOrLab, 190),
+        doctorName: truncateUtf8Bytes(data.doctorName, 115),
+        companyName: truncateUtf8Bytes(data.companyName, 190),
+        vehicleNumber: truncateUtf8Bytes(data.vehicleNumber, 38),
+        academicYear: truncateUtf8Bytes(data.academicYear, 28),
         lastAccessedAt: now,
         createdAt: now,
         updatedAt: now,
       };
 
-      onProgress(Math.round((i / data.files.length) * 90) + 5, `Registering ${file.name}...`);
+      onProgress(Math.round((i / data.files.length) * 90) + 10, `Registering ${file.name}...`, i);
       try {
-        // Create parent document FIRST so chunk/version rules verify ownership via get()
         await setDoc(docRef, payload);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `documents/${docRef.id}`);
       }
 
-      onProgress(Math.round((i / data.files.length) * 90) + 12, `Uploading ${file.name}...`);
-      await uploadFileChunks({
-        ownerId: u.uid,
-        docId: docRef.id,
-        side: 'front',
-        file,
-        onProgress: (cp) => {
-          const overall = Math.round(((i + cp / 100) / data.files.length) * 80) + 12;
-          onProgress(overall, `Storing chunk ${file.name} (${cp}%)`);
-        },
-      });
+      if (provider === 'firestore') {
+        try {
+          onProgress(Math.round((i / data.files.length) * 90) + 16, `Uploading ${file.name}...`, i);
+          await uploadFileChunks({
+            ownerId: u.uid,
+            docId: docRef.id,
+            side: 'front',
+            file,
+            signal: data.signal,
+            onProgress: (cp) => {
+              const overall = Math.round(((i + cp / 100) / data.files.length) * 78) + 16;
+              onProgress(overall, `Storing ${file.name} (${cp}%)`, i);
+            },
+          });
 
-      if (hasBack && data.backFile) {
-        onProgress(94, `Storing back side ${data.backFile.name}...`);
-        await uploadFileChunks({
-          ownerId: u.uid,
-          docId: docRef.id,
-          side: 'back',
-          file: data.backFile,
-        });
+          if (hasBack && data.backFile) {
+            onProgress(95, `Storing back side ${data.backFile.name}...`, i);
+            await uploadFileChunks({
+              ownerId: u.uid,
+              docId: docRef.id,
+              side: 'back',
+              file: data.backFile,
+              signal: data.signal,
+            });
+          }
+        } catch (err) {
+          // Clean up orphaned parent document if chunk upload failed or was cancelled
+          await removeDocumentRecord({ id: docRef.id, ...payload }).catch(() => null);
+          throw err;
+        }
       }
 
       try {
@@ -496,40 +711,42 @@ export default function App() {
           ownerId: u.uid,
           docId: docRef.id,
           versionNumber: 1,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          sizeBytes: file.size,
+          fileName: safeFileName,
+          mimeType: safeMime,
+          sizeBytes: Math.round(file.size),
           sha256: hash,
-          note: 'Initial upload',
+          note: provider === 'gdrive' ? 'Uploaded to Google Drive' : 'Initial upload',
           createdAt: now,
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `documentVersions/${docRef.id}`);
+      } catch {
+        // Non-blocking version log so successful uploads never appear failed
       }
 
       if (i === 0 && data.createReminder && data.reminderDate) {
         await addDoc(collection(db, 'reminders'), {
           ownerId: u.uid,
-          title: `${baseTitle} — Reminder / Renewal`,
+          title: truncateUtf8Bytes(`${baseTitle} — Reminder / Renewal`, 190),
           type: data.department === 'medical' ? 'medical' : 'expiry',
-          dueDate: data.reminderDate,
-          remindAt: data.reminderDate,
+          dueDate: data.reminderDate.slice(0, 20),
+          remindAt: data.reminderDate.slice(0, 20),
           status: 'upcoming',
           priority: 'high',
-          familyMemberId: data.familyMemberId,
+          familyMemberId: safeMemberId,
           department: data.department,
           linkedDocId: docRef.id,
-          notes: data.issuingAuthority ? `Issuing authority: ${data.issuingAuthority}` : '',
+          notes: truncateUtf8Bytes(data.issuingAuthority ? `Issuing authority: ${data.issuingAuthority}` : '', 900),
           createdAt: now,
           updatedAt: now,
-        });
+        }).catch(() => null);
       }
 
-      await logActivity('Uploaded', 'document', baseTitle, data.department, file.name);
+      await logActivity('Uploaded', 'document', baseTitle, data.department, `${safeFileName} (${formatBytes(file.size)})`);
+      onProgress(Math.round(((i + 1) / data.files.length) * 100), `Saved ${file.name}`, i);
     }
 
+    if (provider === 'gdrive') refreshDriveQuota(false);
     onProgress(100, 'Complete');
-    showToast(`Saved ${data.files.length} document(s) securely to LifeVault.`);
+    showToast(`Document${data.files.length > 1 ? 's' : ''} uploaded successfully.`);
   };
 
   const handleOpenDoc = useCallback(async (d: DocumentRecord) => {
@@ -544,31 +761,41 @@ export default function App() {
     if (!u) return;
     const now = new Date().toISOString();
     const target = documents.find((d) => d.id === docId);
+    const isDocOwnerUser = target?.ownerId === u.uid;
     try {
       if (Object.keys(patch).length > 0) {
-        const sharingChanged = patch.visibility !== undefined || patch.sharedWithEmails !== undefined;
+        const sharingChanged = patch.visibility !== undefined || patch.sharedWithEmails !== undefined || patch.sharedWithEditorEmails !== undefined;
         let finalPatch: Partial<DocumentRecord> & { updatedAt: string } = { ...patch, updatedAt: now };
-        if (sharingChanged) {
+        if (isDocOwnerUser && sharingChanged) {
           const nextVis = patch.visibility ?? target?.visibility ?? 'private';
+          const nextEditors =
+            nextVis === 'shared'
+              ? sanitizeEmailList(patch.sharedWithEditorEmails ?? target?.sharedWithEditorEmails ?? [])
+              : [];
           const nextEmails =
             nextVis === 'shared'
-              ? (patch.sharedWithEmails ?? target?.sharedWithEmails ?? [])
-                  .map((e) => e.toLowerCase())
-                  .slice(0, 10)
+              ? Array.from(
+                  new Set([
+                    ...sanitizeEmailList(patch.sharedWithEmails ?? target?.sharedWithEmails ?? []),
+                    ...nextEditors,
+                  ])
+                ).slice(0, 10)
               : [];
           finalPatch = {
             ...patch,
             visibility: nextVis,
             sharedWithEmails: nextEmails,
+            sharedWithEditorEmails: nextEditors,
             updatedAt: now,
           };
         }
-        // Chunks live under /documents/{docId}/chunks and read parent ACL directly — revocation is immediate
         await updateDoc(doc(db, 'documents', docId), finalPatch);
         setActiveDoc((prev) => (prev && prev.id === docId ? { ...prev, ...finalPatch } : prev));
       }
       if (logAction) {
-        await logActivity(logAction, 'document', target?.title || docId, target?.department || '');
+        if (isDocOwnerUser) {
+          await logActivity(logAction, 'document', target?.title || docId, target?.department || '');
+        }
         showToast(logAction);
       }
     } catch (err) {
@@ -640,14 +867,25 @@ export default function App() {
     const u = await ensureUser();
     if (!u) return;
     if (permanent) {
-      if (!window.confirm(`Permanently delete "${docRec.title}" and all its stored files? This cannot be undone.`)) return;
-      await removeDocumentRecord(docRec);
-      if (activeDoc?.id === docRec.id) setActiveDoc(null);
-      await logActivity('Deleted permanently', 'document', docRec.title, docRec.department);
-      showToast('Document permanently deleted.');
+      setConfirmDeleteDoc(docRec);
     } else {
       await handleUpdateDoc(docRec.id, { isTrashed: true, trashedAt: new Date().toISOString() }, 'Moved to trash');
       if (activeDoc?.id === docRec.id) setActiveDoc(null);
+    }
+  };
+
+  const executePermanentDelete = async () => {
+    const target = confirmDeleteDoc;
+    if (!target) return;
+    setConfirmDeleteDoc(null);
+    try {
+      await removeDocumentRecord(target);
+      if (activeDoc?.id === target.id) setActiveDoc(null);
+      await logActivity('Deleted permanently', 'document', target.title, target.department);
+      if (target.storageProvider === 'gdrive') refreshDriveQuota(false);
+      showToast('Document permanently deleted.');
+    } catch (err) {
+      showToast(toUserFriendlyMessage(err, 'delete'));
     }
   };
 
@@ -755,7 +993,20 @@ export default function App() {
     }
 
     switch (nav) {
-      case 'dashboard':
+      case 'dashboard': {
+        const effQuota =
+          driveConnected && driveQuota && driveQuota.limitBytes > 0
+            ? driveQuota.limitBytes
+            : settings.storageQuotaBytes;
+        const effUsed =
+          driveConnected && driveQuota && driveQuota.limitBytes > 0
+            ? driveQuota.usedBytes
+            : usedBytes;
+        const storageLabel = driveConnected
+          ? 'Google Drive Connected'
+          : isGoogleDriveConfigured()
+            ? 'Private Vault · Connect Drive for 15 GB+'
+            : 'Private Vault Storage';
         return (
           <DashboardView
             user={user}
@@ -764,14 +1015,16 @@ export default function App() {
             reminders={reminders}
             travelBookings={travelBookings}
             examRecords={examRecords}
-            usedBytes={usedBytes}
-            quotaBytes={settings.storageQuotaBytes}
+            usedBytes={effUsed}
+            quotaBytes={effQuota}
+            storageLabel={storageLabel}
             onNavigate={setNav}
             onOpenUpload={(dept) => setUploadCtx({ dept })}
             onOpenDoc={handleOpenDoc}
             onSignIn={handleSignIn}
           />
         );
+      }
       case 'documents':
         return (
           <div className="space-y-5 animate-fade-in">
@@ -887,10 +1140,37 @@ export default function App() {
           <GenericDeptView
             {...commonDocHandlers}
             department="photos"
-            title="Photos, Signatures & Handwriting"
-            subtitle="Open any image to rotate, crop, adjust contrast, and save enhanced versions."
+            title="Photos, Signatures & Media"
+            subtitle="Gallery with thumbnails, videos, zoom, full-screen viewing, rotation, and image editing."
             icon={<ImageIcon className="h-5 w-5" />}
             categories={PHOTOS_CATEGORIES}
+          />
+        );
+      case 'handwritten':
+        return (
+          <HandwrittenNotesView
+            {...commonDocHandlers}
+            notes={notes}
+            onAddNote={() => setNoteModal({ open: true, item: null })}
+            onEditNote={(n) => setNoteModal({ open: true, item: n })}
+            onDeleteNote={async (n) => {
+              await deleteSingleDocSafe('notes', n.id);
+              showToast('Note deleted.');
+            }}
+            onTogglePin={async (n) => {
+              await updateDoc(doc(db, 'notes', n.id), { isPinned: !n.isPinned });
+            }}
+          />
+        );
+      case 'certificates':
+        return (
+          <GenericDeptView
+            {...commonDocHandlers}
+            department="certificates"
+            title="Important Certificates"
+            subtitle="Birth, marriage, online course, training, competition, and achievement certificates."
+            icon={<Award className="h-5 w-5" />}
+            categories={CERTIFICATES_CATEGORIES}
           />
         );
       case 'notes':
@@ -997,17 +1277,26 @@ export default function App() {
             activityLogs={activityLogs}
             capabilities={capabilities}
             usedBytes={usedBytes}
+            driveConnected={driveConnected}
+            driveQuota={driveQuota}
+            onConnectDrive={handleConnectDrive}
+            onDisconnectDrive={handleDisconnectDrive}
             onUpdateSettings={async (patch) => {
               const u = await ensureUser();
               if (!u) return;
               const next = { ...settings, ...patch, ownerId: u.uid, updatedAt: new Date().toISOString() };
-              const { storageQuotaBytes: _ignoredQuota, ...writableSettings } = next;
-              await setDoc(doc(db, 'userSettings', u.uid), writableSettings, { merge: true });
-              setSettings(next);
-              showToast('Settings saved.');
+              try {
+                await setDoc(doc(db, 'userSettings', u.uid), next, { merge: true });
+                setSettings(next);
+                showToast('Settings saved.');
+              } catch (err) {
+                showToast(toUserFriendlyMessage(err, 'update'));
+              }
             }}
             onLockNow={() => setIsLocked(true)}
             onSignOut={async () => {
+              revokeAccessToken();
+              clearDriveCache();
               await signOut(auth);
               showToast('Signed out safely.');
             }}
@@ -1039,36 +1328,30 @@ export default function App() {
         <div className="flex items-center gap-3 px-5 py-5">
           <VaultLogo className="h-9 w-9 shrink-0" />
           <div className="min-w-0">
-            <p className="truncate text-base font-extrabold tracking-tight text-white">LIFEVAULT</p>
-            <p className="truncate text-[10px] font-medium text-teal-400">Digital Family Vault</p>
+            <p className="truncate text-sm font-extrabold tracking-tight text-white">{APP_NAME}</p>
+            <p className="truncate text-[10px] font-medium text-teal-400">Personal & Family Vault</p>
           </div>
         </div>
 
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-4">
-          {(['core', 'departments', 'system'] as const).map((group) => (
-            <div key={group} className={group !== 'core' ? 'mt-4 border-t border-slate-800/80 pt-3' : ''}>
-              <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                {group === 'core' ? 'Overview' : group === 'departments' ? 'Departments' : 'Vault'}
-              </p>
-              {NAV_ITEMS.filter((i) => i.group === group).map((item) => {
-                const active = nav === item.id && !searchQuery;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => { setNav(item.id); setSearchQuery(''); }}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition ${
-                      active
-                        ? 'bg-teal-600/20 text-teal-300 ring-1 ring-teal-500/30'
-                        : 'text-slate-300 hover:bg-navy-800 hover:text-white'
-                    }`}
-                  >
-                    <NavIcon name={item.icon} className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+          {NAV_ITEMS.map((item, idx) => {
+            const active = nav === item.id && !searchQuery;
+            return (
+              <button
+                key={item.id}
+                onClick={() => { setNav(item.id); setSearchQuery(''); }}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition ${
+                  active
+                    ? 'bg-teal-600/20 text-teal-300 ring-1 ring-teal-500/30'
+                    : 'text-slate-300 hover:bg-navy-800 hover:text-white'
+                }`}
+              >
+                <span className="w-4 shrink-0 text-[10px] font-semibold text-slate-500">{idx + 1}</span>
+                <NavIcon name={item.icon} className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
         </nav>
 
         <div className="border-t border-slate-800 p-4 text-[11px] text-slate-400">
@@ -1161,8 +1444,9 @@ export default function App() {
             reminders={reminders}
             travelBookings={travelBookings}
             examRecords={examRecords}
-            usedBytes={usedBytes}
-            quotaBytes={settings.storageQuotaBytes}
+            usedBytes={driveConnected && driveQuota && driveQuota.limitBytes > 0 ? driveQuota.usedBytes : usedBytes}
+            quotaBytes={driveConnected && driveQuota && driveQuota.limitBytes > 0 ? driveQuota.limitBytes : settings.storageQuotaBytes}
+            storageLabel={driveConnected ? 'Google Drive Connected' : 'Private Vault Storage'}
             onNavigate={setNav}
             onOpenReminderModal={() => setReminderModal({ open: true, item: null })}
             onOpenDoc={handleOpenDoc}
@@ -1255,8 +1539,8 @@ export default function App() {
               <div className="flex items-center gap-2.5">
                 <VaultLogo className="h-8 w-8 shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-sm font-extrabold tracking-tight text-white">LIFEVAULT</p>
-                  <p className="text-[10px] font-medium text-teal-400">All Departments & Settings</p>
+                  <p className="text-xs font-extrabold tracking-tight text-white">{APP_NAME}</p>
+                  <p className="text-[10px] font-medium text-teal-400">All 16 Sections</p>
                 </div>
               </div>
               <button
@@ -1273,38 +1557,32 @@ export default function App() {
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3"
               style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
             >
-              {(['core', 'departments', 'system'] as const).map((group) => (
-                <div key={group} className={group !== 'core' ? 'mt-4 border-t border-slate-800/80 pt-3' : ''}>
-                  <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    {group === 'core' ? 'Overview' : group === 'departments' ? 'Departments' : 'Vault'}
-                  </p>
-                  <div className="space-y-0.5">
-                    {NAV_ITEMS.filter((i) => i.group === group).map((item) => {
-                      const active = nav === item.id && !searchQuery;
-                      return (
-                        <button
-                          type="button"
-                          key={item.id}
-                          onClick={() => {
-                            setNav(item.id);
-                            setSearchQuery('');
-                            setMobileMenuOpen(false);
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition active:scale-[0.99] ${
-                            active
-                              ? 'bg-teal-600/20 text-teal-300 ring-1 ring-teal-500/30'
-                              : 'text-slate-200 hover:bg-navy-800 active:bg-navy-800'
-                          }`}
-                        >
-                          <NavIcon name={item.icon} className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
-                          <span className="truncate">{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+              <div className="space-y-0.5">
+                {NAV_ITEMS.map((item, idx) => {
+                  const active = nav === item.id && !searchQuery;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      onClick={() => {
+                        setNav(item.id);
+                        setSearchQuery('');
+                        setMobileMenuOpen(false);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition active:scale-[0.99] ${
+                        active
+                          ? 'bg-teal-600/20 text-teal-300 ring-1 ring-teal-500/30'
+                          : 'text-slate-200 hover:bg-navy-800 active:bg-navy-800'
+                      }`}
+                    >
+                      <span className="w-4 shrink-0 text-[10px] font-semibold text-slate-500">{idx + 1}</span>
+                      <NavIcon name={item.icon} className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </nav>
 
             <div className="shrink-0 space-y-2.5 border-t border-slate-800 bg-navy-950/60 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -1387,6 +1665,8 @@ export default function App() {
           initialDepartment={uploadCtx.dept}
           initialCategory={uploadCtx.cat}
           initialFamilyMemberId={uploadCtx.memberId}
+          defaultStorageProvider={settings.preferredStorageProvider}
+          driveConnected={driveConnected}
           familyMembers={familyMembers}
           folders={folders}
           existingDocs={documents}
@@ -1394,6 +1674,33 @@ export default function App() {
           onClose={() => setUploadCtx(null)}
           onUpload={handleUpload}
         />
+      )}
+
+      {confirmDeleteDoc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-navy-950/70 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-navy-850">
+            <h3 id="delete-confirm-title" className="text-base font-bold text-navy-900 dark:text-white">
+              Permanently Delete Document?
+            </h3>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+              You are about to permanently delete <strong>{confirmDeleteDoc.title}</strong> ({confirmDeleteDoc.fileName})
+              {confirmDeleteDoc.storageProvider === 'gdrive' ? ' from both your vault and Google Drive.' : ' and all stored file chunks.'} This action affects 1 document and cannot be undone.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDeleteDoc(null)} className="vault-btn-secondary py-2 text-xs">
+                Cancel
+              </button>
+              <button type="button" onClick={executePermanentDelete} className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700">
+                Confirm Permanent Delete
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {activeDoc && (
