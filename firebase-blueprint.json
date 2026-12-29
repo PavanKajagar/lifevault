@@ -1,0 +1,292 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "User Settings",
+      "description": "Vault preferences and security settings for an authenticated owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "autoLockMinutes": { "type": "integer", "minimum": 0, "maximum": 120 },
+        "maskSensitiveDefault": { "type": "boolean" },
+        "revealSeconds": { "type": "integer", "minimum": 10, "maximum": 120 },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "storageQuotaBytes": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "Family Member",
+      "description": "Independent family member profile with document visibility controls.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "relation": { "type": "string", "maxLength": 60 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "bloodGroup": { "type": "string", "maxLength": 12 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "visibility": { "type": "string", "enum": ["private", "shared", "restricted"] },
+        "sharedWithEmails": { "type": "array", "maxItems": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "relation", "visibility", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Custom folder, subfolder, or custom department category.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 60 },
+        "parentFolderId": { "type": "string", "maxLength": 128 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["private", "shared", "restricted"] },
+        "description": { "type": "string", "maxLength": 500 },
+        "isCustomCategory": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "department", "visibility", "createdAt"]
+    },
+    "DocumentRecord": {
+      "title": "Document Record",
+      "description": "Metadata and index record for an uploaded personal or family document.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer", "minimum": 0, "maximum": 15728640 },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "maxLength": 120 },
+        "subCategory": { "type": "string", "maxLength": 120 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "documentDate": { "type": "string", "maxLength": 20 },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "issuingAuthority": { "type": "string", "maxLength": 200 },
+        "sensitiveNumber": { "type": "string", "maxLength": 100 },
+        "isSensitive": { "type": "boolean" },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "tags": { "type": "array", "maxItems": 30 },
+        "ocrText": { "type": "string", "maxLength": 40000 },
+        "chunkCount": { "type": "integer", "minimum": 0, "maximum": 40 },
+        "backFileName": { "type": "string", "maxLength": 260 },
+        "backMimeType": { "type": "string", "maxLength": 120 },
+        "backSizeBytes": { "type": "integer", "minimum": 0, "maximum": 15728640 },
+        "backChunkCount": { "type": "integer", "minimum": 0, "maximum": 40 },
+        "version": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "isFavourite": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "isTrashed": { "type": "boolean" },
+        "trashedAt": { "type": "string", "maxLength": 40 },
+        "visibility": { "type": "string", "enum": ["private", "shared", "restricted"] },
+        "sharedWithEmails": { "type": "array", "maxItems": 20 },
+        "hospitalOrLab": { "type": "string", "maxLength": 200 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "companyName": { "type": "string", "maxLength": 200 },
+        "vehicleNumber": { "type": "string", "maxLength": 40 },
+        "academicYear": { "type": "string", "maxLength": 30 },
+        "linkedEventId": { "type": "string", "maxLength": 128 },
+        "lastAccessedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "title", "fileName", "mimeType", "sizeBytes", "department", "category", "chunkCount", "version", "isFavourite", "isArchived", "isTrashed", "visibility", "createdAt", "updatedAt"]
+    },
+    "DocumentChunk": {
+      "title": "Document Chunk",
+      "description": "Private base64-encoded binary chunk belonging to a document.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "docId": { "type": "string", "maxLength": 128 },
+        "side": { "type": "string", "enum": ["front", "back"] },
+        "index": { "type": "integer", "minimum": 0, "maximum": 40 },
+        "data": { "type": "string", "maxLength": 920000 },
+        "sizeBytes": { "type": "integer", "minimum": 0, "maximum": 700000 },
+        "sharedWithEmails": { "type": "array", "maxItems": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "docId", "side", "index", "data", "sizeBytes", "createdAt"]
+    },
+    "DocumentVersion": {
+      "title": "Document Version",
+      "description": "Audit trail entry of document version history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "docId": { "type": "string", "maxLength": 128 },
+        "versionNumber": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "docId", "versionNumber", "fileName", "sizeBytes", "createdAt"]
+    },
+    "TravelBooking": {
+      "title": "Travel Booking",
+      "description": "Train, flight, bus, hotel, or other travel record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["train", "flight", "bus", "other"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "bookingRef": { "type": "string", "maxLength": 80 },
+        "carrierName": { "type": "string", "maxLength": 120 },
+        "carrierNumber": { "type": "string", "maxLength": 40 },
+        "origin": { "type": "string", "maxLength": 120 },
+        "destination": { "type": "string", "maxLength": 120 },
+        "departureDate": { "type": "string", "maxLength": 30 },
+        "arrivalDate": { "type": "string", "maxLength": 30 },
+        "coachOrSeat": { "type": "string", "maxLength": 80 },
+        "passengers": { "type": "string", "maxLength": 400 },
+        "baggage": { "type": "string", "maxLength": 200 },
+        "cancellationInfo": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "linkedDocId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "mode", "title", "departureDate", "createdAt", "updatedAt"]
+    },
+    "ExamRecord": {
+      "title": "Examination Record",
+      "description": "Academic, competitive, entrance, or recruitment examination event.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 200 },
+        "conductingBody": { "type": "string", "maxLength": 160 },
+        "examDate": { "type": "string", "maxLength": 30 },
+        "hallTicketDate": { "type": "string", "maxLength": 30 },
+        "registrationNumber": { "type": "string", "maxLength": 80 },
+        "center": { "type": "string", "maxLength": 200 },
+        "feePaid": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["upcoming", "appeared", "result_out", "selected", "archived"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "linkedDocIds": { "type": "array", "maxItems": 30 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "category", "title", "status", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Document renewal, medical, travel, exam, financial, or custom reminder.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["expiry", "medical", "exam", "travel", "finance", "vehicle", "custom"] },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "remindAt": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["upcoming", "completed", "dismissed"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "department": { "type": "string", "maxLength": 60 },
+        "linkedDocId": { "type": "string", "maxLength": 128 },
+        "linkedEventId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "title", "type", "dueDate", "status", "priority", "createdAt", "updatedAt"]
+    },
+    "PersonalNote": {
+      "title": "Personal Note",
+      "description": "Personal diary entry, study note, or household record note.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "folder": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "tags": { "type": "array", "maxItems": 20 },
+        "familyMemberId": { "type": "string", "maxLength": 128 },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "title", "content", "isPinned", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "Activity Log",
+      "description": "Append-only security and document activity history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 60 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetTitle": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 60 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "action", "targetType", "targetTitle", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/userSettings/{userId}": {
+      "schema": "UserSettings",
+      "description": "Per-user security and UI vault preferences."
+    },
+    "/familyMembers/{memberId}": {
+      "schema": "FamilyMember",
+      "description": "Family member profiles and sharing permissions."
+    },
+    "/folders/{folderId}": {
+      "schema": "Folder",
+      "description": "Custom folders, subfolders, and custom categories."
+    },
+    "/documents/{docId}": {
+      "schema": "DocumentRecord",
+      "description": "Document metadata records across all vault departments."
+    },
+    "/documentChunks/{chunkId}": {
+      "schema": "DocumentChunk",
+      "description": "Private chunked binary payloads for original lossless document storage."
+    },
+    "/documentVersions/{versionId}": {
+      "schema": "DocumentVersion",
+      "description": "Document version history log."
+    },
+    "/travelBookings/{bookingId}": {
+      "schema": "TravelBooking",
+      "description": "Train, flight, bus, and other travel records."
+    },
+    "/examRecords/{examId}": {
+      "schema": "ExamRecord",
+      "description": "Academic and competitive examination events."
+    },
+    "/reminders/{reminderId}": {
+      "schema": "Reminder",
+      "description": "Expiry, medical, travel, exam, financial, and custom reminders."
+    },
+    "/notes/{noteId}": {
+      "schema": "PersonalNote",
+      "description": "Personal notes, diary pages, and household record notes."
+    },
+    "/activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Vault security and action audit trail."
+    }
+  }
+}

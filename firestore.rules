@@ -1,0 +1,573 @@
+rules_version = '2';
+
+// Assumed Data Model (LifeVault — flat owner-scoped top-level collections + private chunks subcollection):
+// - userSettings/{userId}: ownerId (str, immutable), autoLockMinutes (int 0..120), maskSensitiveDefault (bool), revealSeconds (int 10..120), theme (light|dark|system), optional displayName/email, updatedAt (ISO-8601 str). storageQuotaBytes is NOT client-writable.
+// - familyMembers/{memberId}: ownerId (str, immutable), name (str 1..120), relation (str 1..60), visibility (private|restricted; owner-only), optional dateOfBirth/bloodGroup/email/phone/notes/sharedWithEmails (empty), createdAt (immutable ISO str), updatedAt (ISO str)
+// - folders/{folderId}: ownerId (immutable), name (1..120), department (enum), visibility (private|restricted; owner-only), optional parentFolderId (owned on create/change, != folderId)/familyMemberId (owned on create/change)/description/isCustomCategory, createdAt (immutable ISO str)
+// - documents/{docId}: ownerId (immutable), title/fileName/mimeType (valid MIME)/sizeBytes (<=10MB)/department (enum)/category/chunkCount (0..22)/version (1 on create, unchanged or +1 on update)/isFavourite/isArchived/isTrashed/visibility, optional sha256 (64 hex)/subCategory/familyMemberId (owned on create/change)/folderId (owned on create/change)/dates (<=20)/issuingAuthority/sensitiveNumber (<=100)/ocrText (<=40000)/back-side fields/department metadata/sharedWithEmails (empty unless visibility=='shared', <=10 lowercased email strs)/tags (<=15 strs)/lastAccessedAt, createdAt (immutable ISO str), updatedAt (ISO str)
+// - documents/{docId}/chunks/{chunkId}: subcollection governed directly by parent documents/{docId} ACL (zero denormalized sharing fields; instant race-free revocation); chunkId == side + '_' + string(index); ownerId/docId/side/index/createdAt immutable; data (base64 <=920000 & <= sizeBytes*4/3+16), sizeBytes (<=700000)
+// - documentVersions/{versionId}: ownerId (immutable), docId (valid ID, owned parent verified via get()), versionNumber (1..1000), fileName (1..260), sizeBytes (<=10MB), optional mimeType/sha256/note, createdAt (immutable ISO str)
+// - travelBookings/{bookingId}: ownerId (immutable), mode (train|flight|bus|other), title, departureDate (1..20), optional booking/carrier/route/seat/passengers/baggage/cancellation/notes/familyMemberId (owned on create/change)/linkedDocId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
+// - examRecords/{examId}: ownerId (immutable), category (1..80), title, status (upcoming|appeared|result_out|selected|archived), optional body/dates/regNo/center/fee/notes/familyMemberId (owned on create/change)/linkedDocIds (<=15 valid ID strs), createdAt (immutable ISO str), updatedAt (ISO str)
+// - reminders/{reminderId}: ownerId (immutable), title, type (expiry|medical|exam|travel|finance|vehicle|custom), dueDate (1..20), status (upcoming|completed|dismissed), priority (low|medium|high), optional remindAt/notes/familyMemberId (owned on create/change)/department/linkedDocId (owned on create/change)/linkedEventId, createdAt (immutable ISO str), updatedAt (ISO str)
+// - notes/{noteId}: ownerId (immutable), title (1..200), content (<=20000), isPinned (bool), optional folder/category/tags (<=15 strs)/familyMemberId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
+// - activityLogs/{logId}: append-only; ownerId (immutable), action, targetType, targetTitle, optional department/details, createdAt (Firestore timestamp == request.time)
+//
+// Access Matrix:
+// - userSettings/{userId}: get/create/update/delete -> owner only (no list)
+// - documents/{docId}: get/list -> owner OR verified email in sharedWithEmails while visibility == 'shared'; create/update/delete -> owner only
+// - documents/{docId}/chunks/{chunkId}: get/list -> authorized directly against parent documents/{docId} (owner OR verified shared reader while parent visibility == 'shared'); create/update/delete -> parent doc owner only
+// - familyMembers, folders, travelBookings, examRecords, reminders, notes: get/list/create/update/delete -> owner only
+// - documentVersions: get/list/create/delete -> owner only (parent doc ownership verified on create); update -> denied
+// - activityLogs: get/list/create -> owner only (createdAt == request.time); update/delete -> denied
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingAsOwner() {
+      return isAuthenticated()
+        && request.resource.data.ownerId is string
+        && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function isSharedReader() {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && resource.data.get('visibility', 'private') == 'shared'
+        && request.auth.token.email.lower() in resource.data.get('sharedWithEmails', []);
+    }
+
+    function isChunkParentOwner(docId) {
+      return isAuthenticated()
+        && isValidDocId(docId)
+        && exists(/databases/$(database)/documents/documents/$(docId))
+        && get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+    }
+
+    function isChunkParentSharedReader(docId) {
+      return isAuthenticated()
+        && isValidDocId(docId)
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/documents/$(docId))
+        && get(/databases/$(database)/documents/documents/$(docId)).data.get('visibility', 'private') == 'shared'
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/documents/$(docId)).data.get('sharedWithEmails', []);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidDocId(id) {
+      return id is string && id.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+
+    function isIsoDateStr(s) {
+      return s is string && s.size() >= 10 && s.size() <= 40 && s.matches('^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]\\d{2}:\\d{2}))?$');
+    }
+
+    function isValidMime(m) {
+      return m is string && m.size() >= 3 && m.size() <= 120 && m.matches('^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$');
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optSha256(data) {
+      return !('sha256' in data)
+        || data.sha256 == ''
+        || (data.sha256 is string && data.sha256.matches('^[0-9a-fA-F]{64}$'));
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function optInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function validEmailElem(list, idx) {
+      return list.size() <= idx
+        || (
+          list[idx] is string
+          && list[idx].size() >= 3
+          && list[idx].size() <= 200
+          && list[idx] == list[idx].lower()
+          && list[idx].matches('^[^@\\s]+@[^@\\s]+[.][^@\\s]{2,}$')
+        );
+    }
+
+    function validEmailList(data) {
+      return !('sharedWithEmails' in data)
+        || (
+          data.sharedWithEmails is list
+          && data.sharedWithEmails.size() <= 10
+          && validEmailElem(data.sharedWithEmails, 0)
+          && validEmailElem(data.sharedWithEmails, 1)
+          && validEmailElem(data.sharedWithEmails, 2)
+          && validEmailElem(data.sharedWithEmails, 3)
+          && validEmailElem(data.sharedWithEmails, 4)
+          && validEmailElem(data.sharedWithEmails, 5)
+          && validEmailElem(data.sharedWithEmails, 6)
+          && validEmailElem(data.sharedWithEmails, 7)
+          && validEmailElem(data.sharedWithEmails, 8)
+          && validEmailElem(data.sharedWithEmails, 9)
+        );
+    }
+
+    function validShortStrElem(list, idx, maxLen) {
+      return list.size() <= idx || (list[idx] is string && list[idx].size() <= maxLen);
+    }
+
+    function validTagList(data) {
+      return !('tags' in data)
+        || (
+          data.tags is list
+          && data.tags.size() <= 15
+          && validShortStrElem(data.tags, 0, 60)
+          && validShortStrElem(data.tags, 1, 60)
+          && validShortStrElem(data.tags, 2, 60)
+          && validShortStrElem(data.tags, 3, 60)
+          && validShortStrElem(data.tags, 4, 60)
+          && validShortStrElem(data.tags, 5, 60)
+          && validShortStrElem(data.tags, 6, 60)
+          && validShortStrElem(data.tags, 7, 60)
+          && validShortStrElem(data.tags, 8, 60)
+          && validShortStrElem(data.tags, 9, 60)
+          && validShortStrElem(data.tags, 10, 60)
+          && validShortStrElem(data.tags, 11, 60)
+          && validShortStrElem(data.tags, 12, 60)
+          && validShortStrElem(data.tags, 13, 60)
+          && validShortStrElem(data.tags, 14, 60)
+        );
+    }
+
+    function validIdElem(list, idx) {
+      return list.size() <= idx || isValidDocId(list[idx]);
+    }
+
+    function validLinkedDocIds(data) {
+      return !('linkedDocIds' in data)
+        || (
+          data.linkedDocIds is list
+          && data.linkedDocIds.size() <= 15
+          && validIdElem(data.linkedDocIds, 0)
+          && validIdElem(data.linkedDocIds, 1)
+          && validIdElem(data.linkedDocIds, 2)
+          && validIdElem(data.linkedDocIds, 3)
+          && validIdElem(data.linkedDocIds, 4)
+          && validIdElem(data.linkedDocIds, 5)
+          && validIdElem(data.linkedDocIds, 6)
+          && validIdElem(data.linkedDocIds, 7)
+          && validIdElem(data.linkedDocIds, 8)
+          && validIdElem(data.linkedDocIds, 9)
+          && validIdElem(data.linkedDocIds, 10)
+          && validIdElem(data.linkedDocIds, 11)
+          && validIdElem(data.linkedDocIds, 12)
+          && validIdElem(data.linkedDocIds, 13)
+          && validIdElem(data.linkedDocIds, 14)
+        );
+    }
+
+    function isValidVisibility(v) {
+      return v is string && v in ['private', 'shared', 'restricted'];
+    }
+
+    function isValidDepartment(d) {
+      return d is string && d in ['documents', 'education', 'identity', 'medical', 'family', 'travel', 'exams', 'finance', 'career', 'property', 'photos', 'notes'];
+    }
+
+    function sharingConsistent(data) {
+      return data.visibility == 'shared' || data.get('sharedWithEmails', []).size() == 0;
+    }
+
+    function ownsParentDocument(docId) {
+      return isValidDocId(docId)
+        && exists(/databases/$(database)/documents/documents/$(docId))
+        && get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+    }
+
+    function optOwnedRef(col, data, key) {
+      return !(key in data)
+        || data[key] == ''
+        || (
+          isValidDocId(data[key])
+          && exists(/databases/$(database)/documents/$(col)/$(data[key]))
+          && get(/databases/$(database)/documents/$(col)/$(data[key])).data.ownerId == request.auth.uid
+        );
+    }
+
+    function optOwnedRefIfChanged(col, key) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([key])
+        || optOwnedRef(col, request.resource.data, key);
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll(['ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'email', 'autoLockMinutes', 'maskSensitiveDefault', 'revealSeconds', 'theme', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'displayName', 120)
+        && optStr(data, 'email', 200)
+        && optInt(data, 'autoLockMinutes', 0, 120)
+        && optBool(data, 'maskSensitiveDefault')
+        && optInt(data, 'revealSeconds', 10, 120)
+        && (!('theme' in data) || (data.theme is string && data.theme in ['light', 'dark', 'system']));
+    }
+
+    function isValidFamilyMember(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'relation', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'relation', 'dateOfBirth', 'bloodGroup', 'email', 'phone', 'notes', 'visibility', 'sharedWithEmails', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.relation is string && data.relation.size() >= 1 && data.relation.size() <= 60
+        && data.visibility is string && data.visibility in ['private', 'restricted']
+        && (!('sharedWithEmails' in data) || (data.sharedWithEmails is list && data.sharedWithEmails.size() == 0))
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'dateOfBirth', 20)
+        && optStr(data, 'bloodGroup', 12)
+        && optStr(data, 'email', 200)
+        && optStr(data, 'phone', 30)
+        && optStr(data, 'notes', 1000);
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'department', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'department', 'parentFolderId', 'familyMemberId', 'visibility', 'description', 'isCustomCategory', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidDepartment(data.department)
+        && data.visibility is string && data.visibility in ['private', 'restricted']
+        && isIsoDateStr(data.createdAt)
+        && optStr(data, 'parentFolderId', 128)
+        && optStr(data, 'familyMemberId', 128)
+        && optStr(data, 'description', 500)
+        && optBool(data, 'isCustomCategory');
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'fileName', 'mimeType', 'sizeBytes', 'department', 'category', 'chunkCount', 'version', 'isFavourite', 'isArchived', 'isTrashed', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'fileName', 'mimeType', 'sizeBytes', 'sha256',
+          'department', 'category', 'subCategory', 'familyMemberId', 'folderId',
+          'documentDate', 'issueDate', 'expiryDate', 'followUpDate',
+          'issuingAuthority', 'sensitiveNumber', 'isSensitive', 'remarks', 'tags', 'ocrText',
+          'chunkCount', 'backFileName', 'backMimeType', 'backSizeBytes', 'backChunkCount',
+          'version', 'isFavourite', 'isArchived', 'isTrashed', 'trashedAt',
+          'visibility', 'sharedWithEmails', 'hospitalOrLab', 'doctorName',
+          'companyName', 'vehicleNumber', 'academicYear', 'linkedEventId',
+          'lastAccessedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && isValidMime(data.mimeType)
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 10485760
+        && isValidDepartment(data.department)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 22
+        && data.version is int && data.version >= 1 && data.version <= 1000
+        && data.isFavourite is bool
+        && data.isArchived is bool
+        && data.isTrashed is bool
+        && isValidVisibility(data.visibility)
+        && sharingConsistent(data)
+        && validEmailList(data)
+        && validTagList(data)
+        && optSha256(data)
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'subCategory', 120)
+        && optStr(data, 'familyMemberId', 128)
+        && optStr(data, 'folderId', 128)
+        && optStr(data, 'documentDate', 20)
+        && optStr(data, 'issueDate', 20)
+        && optStr(data, 'expiryDate', 20)
+        && optStr(data, 'followUpDate', 20)
+        && optStr(data, 'issuingAuthority', 200)
+        && optStr(data, 'sensitiveNumber', 100)
+        && optBool(data, 'isSensitive')
+        && optStr(data, 'remarks', 2000)
+        && optStr(data, 'ocrText', 40000)
+        && optStr(data, 'backFileName', 260)
+        && (!('backMimeType' in data) || data.backMimeType == '' || isValidMime(data.backMimeType))
+        && optInt(data, 'backSizeBytes', 0, 10485760)
+        && optInt(data, 'backChunkCount', 0, 22)
+        && optStr(data, 'trashedAt', 40)
+        && optStr(data, 'hospitalOrLab', 200)
+        && optStr(data, 'doctorName', 120)
+        && optStr(data, 'companyName', 200)
+        && optStr(data, 'vehicleNumber', 40)
+        && optStr(data, 'academicYear', 30)
+        && (!('linkedEventId' in data) || data.linkedEventId == '' || isValidDocId(data.linkedEventId))
+        && optStr(data, 'lastAccessedAt', 40);
+    }
+
+    function isValidDocumentChunk(data, docId) {
+      return data.keys().hasAll(['ownerId', 'docId', 'side', 'index', 'data', 'sizeBytes', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'docId', 'side', 'index', 'data', 'sizeBytes', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.docId == docId
+        && data.side is string && data.side in ['front', 'back']
+        && data.index is int && data.index >= 0 && data.index <= 21
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 700000
+        && data.data is string && data.data.size() <= 920000
+        && data.data.size() <= ((data.sizeBytes * 4) / 3) + 16
+        && isIsoDateStr(data.createdAt);
+    }
+
+    function isValidDocumentVersion(data) {
+      return data.keys().hasAll(['ownerId', 'docId', 'versionNumber', 'fileName', 'sizeBytes', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'docId', 'versionNumber', 'fileName', 'mimeType', 'sizeBytes', 'sha256', 'note', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isValidDocId(data.docId)
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 1000
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && (!('mimeType' in data) || data.mimeType == '' || isValidMime(data.mimeType))
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 10485760
+        && optSha256(data)
+        && optStr(data, 'note', 400)
+        && isIsoDateStr(data.createdAt);
+    }
+
+    function isValidTravelBooking(data) {
+      return data.keys().hasAll(['ownerId', 'mode', 'title', 'departureDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'mode', 'title', 'bookingRef', 'carrierName', 'carrierNumber',
+          'origin', 'destination', 'departureDate', 'arrivalDate', 'coachOrSeat',
+          'passengers', 'baggage', 'cancellationInfo', 'notes', 'familyMemberId',
+          'linkedDocId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.mode is string && data.mode in ['train', 'flight', 'bus', 'other']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.departureDate is string && data.departureDate.size() >= 1 && data.departureDate.size() <= 20
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'bookingRef', 80)
+        && optStr(data, 'carrierName', 120)
+        && optStr(data, 'carrierNumber', 40)
+        && optStr(data, 'origin', 120)
+        && optStr(data, 'destination', 120)
+        && optStr(data, 'arrivalDate', 20)
+        && optStr(data, 'coachOrSeat', 80)
+        && optStr(data, 'passengers', 400)
+        && optStr(data, 'baggage', 200)
+        && optStr(data, 'cancellationInfo', 400)
+        && optStr(data, 'notes', 1000)
+        && optStr(data, 'familyMemberId', 128)
+        && optStr(data, 'linkedDocId', 128);
+    }
+
+    function isValidExamRecord(data) {
+      return data.keys().hasAll(['ownerId', 'category', 'title', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'category', 'title', 'conductingBody', 'examDate',
+          'hallTicketDate', 'registrationNumber', 'center', 'feePaid', 'status',
+          'notes', 'familyMemberId', 'linkedDocIds', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.status is string && data.status in ['upcoming', 'appeared', 'result_out', 'selected', 'archived']
+        && validLinkedDocIds(data)
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'conductingBody', 160)
+        && optStr(data, 'examDate', 20)
+        && optStr(data, 'hallTicketDate', 20)
+        && optStr(data, 'registrationNumber', 80)
+        && optStr(data, 'center', 200)
+        && optStr(data, 'feePaid', 40)
+        && optStr(data, 'notes', 1000)
+        && optStr(data, 'familyMemberId', 128);
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'type', 'dueDate', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'type', 'dueDate', 'remindAt', 'status', 'priority',
+          'notes', 'familyMemberId', 'department', 'linkedDocId', 'linkedEventId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.type is string && data.type in ['expiry', 'medical', 'exam', 'travel', 'finance', 'vehicle', 'custom']
+        && data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 20
+        && data.status is string && data.status in ['upcoming', 'completed', 'dismissed']
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'remindAt', 20)
+        && optStr(data, 'notes', 1000)
+        && optStr(data, 'familyMemberId', 128)
+        && (!('department' in data) || data.department == '' || isValidDepartment(data.department))
+        && optStr(data, 'linkedDocId', 128)
+        && (!('linkedEventId' in data) || data.linkedEventId == '' || isValidDocId(data.linkedEventId));
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'isPinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'content', 'folder', 'category', 'tags', 'familyMemberId', 'isPinned', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 20000
+        && data.isPinned is bool
+        && validTagList(data)
+        && isIsoDateStr(data.createdAt)
+        && isIsoDateStr(data.updatedAt)
+        && optStr(data, 'folder', 120)
+        && optStr(data, 'category', 120)
+        && optStr(data, 'familyMemberId', 128);
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['ownerId', 'action', 'targetType', 'targetTitle', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'action', 'targetType', 'targetTitle', 'department', 'details', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 60
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 200
+        && optStr(data, 'department', 60)
+        && optStr(data, 'details', 500)
+        && data.createdAt == request.time;
+    }
+
+    match /userSettings/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow create: if isOwner(userId) && isCreatingAsOwner() && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserSettings(request.resource.data) && areImmutableFieldsUnchanged(['ownerId']);
+    }
+
+    match /familyMembers/{memberId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner() && isValidFamilyMember(request.resource.data);
+      allow update: if isDocOwner() && isValidFamilyMember(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /folders/{folderId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidFolder(request.resource.data)
+        && request.resource.data.get('parentFolderId', '') != folderId
+        && optOwnedRef('folders', request.resource.data, 'parentFolderId')
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId');
+      allow update: if isDocOwner()
+        && isValidFolder(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && request.resource.data.get('parentFolderId', '') != folderId
+        && optOwnedRefIfChanged('folders', 'parentFolderId')
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId');
+    }
+
+    match /documents/{docId} {
+      allow get, list: if isDocOwner() || isSharedReader();
+      allow create: if isCreatingAsOwner()
+        && isValidDocument(request.resource.data)
+        && request.resource.data.version == 1
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId')
+        && optOwnedRef('folders', request.resource.data, 'folderId');
+      allow update: if isDocOwner()
+        && isValidDocument(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && (request.resource.data.version == resource.data.version || request.resource.data.version == resource.data.version + 1)
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId')
+        && optOwnedRefIfChanged('folders', 'folderId');
+      allow delete: if isDocOwner();
+
+      match /chunks/{chunkId} {
+        allow get, list: if isChunkParentOwner(docId) || isChunkParentSharedReader(docId);
+        allow create: if isChunkParentOwner(docId)
+          && isCreatingAsOwner()
+          && isValidDocumentChunk(request.resource.data, docId)
+          && chunkId == (request.resource.data.side + '_' + string(request.resource.data.index));
+        allow update: if isChunkParentOwner(docId)
+          && isDocOwner()
+          && isValidDocumentChunk(request.resource.data, docId)
+          && areImmutableFieldsUnchanged(['ownerId', 'docId', 'side', 'index', 'createdAt']);
+        allow delete: if isChunkParentOwner(docId) || isDocOwner();
+      }
+    }
+
+    match /documentVersions/{versionId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidDocumentVersion(request.resource.data)
+        && ownsParentDocument(request.resource.data.docId);
+      allow update: if false;
+    }
+
+    match /travelBookings/{bookingId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidTravelBooking(request.resource.data)
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId')
+        && optOwnedRef('documents', request.resource.data, 'linkedDocId');
+      allow update: if isDocOwner()
+        && isValidTravelBooking(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId')
+        && optOwnedRefIfChanged('documents', 'linkedDocId');
+    }
+
+    match /examRecords/{examId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidExamRecord(request.resource.data)
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId');
+      allow update: if isDocOwner()
+        && isValidExamRecord(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId');
+    }
+
+    match /reminders/{reminderId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidReminder(request.resource.data)
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId')
+        && optOwnedRef('documents', request.resource.data, 'linkedDocId');
+      allow update: if isDocOwner()
+        && isValidReminder(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId')
+        && optOwnedRefIfChanged('documents', 'linkedDocId');
+    }
+
+    match /notes/{noteId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingAsOwner()
+        && isValidNote(request.resource.data)
+        && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId');
+      allow update: if isDocOwner()
+        && isValidNote(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && optOwnedRefIfChanged('familyMembers', 'familyMemberId');
+    }
+
+    match /activityLogs/{logId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingAsOwner() && isValidActivityLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
