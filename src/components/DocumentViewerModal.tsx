@@ -40,7 +40,7 @@ import {
 } from '../utils/fileStorage';
 import { DEPARTMENT_OPTIONS, getCategoriesForDepartment, MAX_VAULT_DB_FILE_SIZE_BYTES } from '../constants';
 import { ImageEditorModal } from './ImageEditorModal';
-import { normalizeMimeType, sanitizeEmailList, toUserFriendlyMessage } from '../utils/errors';
+import { normalizeMimeType, sanitizeEmailList, toUserFriendlyMessage, truncateUtf8Bytes } from '../utils/errors';
 
 interface Props {
   docRec: DocumentRecord;
@@ -236,7 +236,7 @@ export const DocumentViewerModal: React.FC<Props> = ({
       const bytes = await fetchDocumentBytes(docRec.id, side, docRec);
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: activeMime });
       const text = await runClientOcr(blob, 'eng');
-      await onUpdate(docRec.id, { ocrText: text }, 'Extracted OCR text');
+      await onUpdate(docRec.id, { ocrText: truncateUtf8Bytes(text, 118000) }, 'Extracted OCR text');
       setTab('ocr');
       onToast('OCR text updated.');
     } catch (err) {
@@ -611,7 +611,8 @@ export const DocumentViewerModal: React.FC<Props> = ({
               <h3 className="text-base font-bold text-navy-900 dark:text-white">Reveal Sensitive Number?</h3>
             </div>
             <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-              This will unmask the document number for <strong>{revealSeconds || 30} seconds</strong> and record an entry in your security activity log.
+              This will unmask the document number for <strong>{revealSeconds || 30} seconds</strong>
+              {isOwner ? ' and record an entry in your security activity log.' : '.'}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button onClick={() => setConfirmRevealOpen(false)} className="vault-btn-secondary py-2 text-xs">Cancel</button>

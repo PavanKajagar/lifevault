@@ -304,7 +304,7 @@ export const UploadModal: React.FC<Props> = ({
     const sharedWithEmails = visibility === 'shared' ? sanitizeEmailList(sharedEmailsInput) : [];
     const sharedWithEditorEmails =
       visibility === 'shared'
-        ? sanitizeEmailList(sharedEditorEmailsInput).filter((e) => sharedWithEmails.includes(e) || true).slice(0, 10)
+        ? sanitizeEmailList(sharedEditorEmailsInput).slice(0, 10)
         : [];
     // Ensure editors are also included in viewer email list so Firestore query rules align cleanly
     const mergedReaders = Array.from(new Set([...sharedWithEmails, ...sharedWithEditorEmails])).slice(0, 10);

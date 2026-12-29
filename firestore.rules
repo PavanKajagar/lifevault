@@ -4,19 +4,19 @@ rules_version = '2';
 // - userSettings/{userId}: ownerId (str, immutable), autoLockMinutes (int 0..120), maskSensitiveDefault (bool), revealSeconds (int 10..120), theme (light|dark|system), storageQuotaBytes (int 1MB..10TB — UI display budget ONLY, never enforced as a security quota), preferredStorageProvider (firestore|gdrive), optional displayName/email, updatedAt (ISO-8601 str).
 // - familyMembers/{memberId}: ownerId (str, immutable), name (str 1..120), relation (str 1..60), visibility (private|restricted; owner-only), optional dateOfBirth/bloodGroup/email/phone/notes/sharedWithEmails (empty), createdAt (immutable ISO str), updatedAt (ISO str)
 // - folders/{folderId}: ownerId (immutable), name (1..120), department (enum), visibility (private|restricted; owner-only), optional parentFolderId (owned on create/change, != folderId)/familyMemberId (owned on create/change)/description/isCustomCategory, createdAt (immutable ISO str)
-// - documents/{docId}: ownerId (immutable), title/fileName/mimeType (valid MIME)/sizeBytes (<=25MB firestore, <=5GB gdrive)/department (enum)/category/chunkCount (0..55 firestore, 0 gdrive)/version (1 on create, unchanged or +1 on update)/isFavourite/isArchived/isTrashed/visibility, optional storageProvider (firestore|gdrive)/driveFileId/driveBackFileId/driveWebViewLink (https://drive|docs.google.com/...)/thumbnailDataUrl (<=46KB base64 jpeg|png|webp)/sha256 (64 hex)/subCategory/familyMemberId (owned on create/change)/folderId (owned on create/change)/dates (<=20)/issuingAuthority/sensitiveNumber (<=100; note: readable by shared recipients)/ocrText (<=40000)/back-side fields (<=25MB firestore, <=5GB gdrive)/department metadata/sharedWithEmails & sharedWithEditorEmails (empty unless visibility=='shared', <=10 lowercased email strs)/tags (<=15 strs)/lastAccessedAt, createdAt (immutable ISO str), updatedAt (ISO str)
-// - documents/{docId}/chunks/{chunkId}: subcollection governed directly by parent documents/{docId} ACL (zero denormalized sharing fields; instant race-free revocation); parent storageProvider must be 'firestore' on create; chunkId == side + '_' + string(index); ownerId/docId/side/index/createdAt immutable; data (base64 <=940000 & <= sizeBytes*4/3+16), sizeBytes (<=700000), index (0..54)
+// - documents/{docId}: ownerId (immutable), title/fileName (<=500B)/mimeType (3..160B)/sizeBytes (<=25MB firestore, <=5GB gdrive)/department (enum)/category (<=200B)/chunkCount (0..55 firestore, 0 gdrive)/version (1 on create, unchanged or +1 on update)/isFavourite/isArchived/isTrashed/visibility, optional storageProvider (firestore|gdrive, immutable on update)/driveFileId/driveBackFileId/driveWebViewLink (https://drive|docs.google.com/...)/thumbnailDataUrl (<=46KB base64 jpeg|png|webp)/sha256 (64 hex)/subCategory/familyMemberId (owned on create/change)/folderId (owned on create/change)/dates (<=30B)/issuingAuthority/sensitiveNumber (<=150B; note: readable by shared recipients)/ocrText (<=120KB)/back-side fields (<=25MB firestore, <=5GB gdrive)/department metadata/sharedWithEmails & sharedWithEditorEmails (empty unless visibility=='shared', list <=10 lowercase strs 3..200B)/tags (list <=15 strs <=200B)/lastAccessedAt, createdAt (immutable ISO str), updatedAt (ISO str)
+// - documents/{docId}/chunks/{chunkId}: subcollection governed directly by parent documents/{docId} ACL (zero denormalized sharing fields; instant race-free revocation); parent storageProvider must be 'firestore' on create and update; chunkId == side + '_' + string(index); ownerId/docId/side/index/createdAt immutable; data (base64 <=980000B), sizeBytes (<=700000), index (0..54)
 // - documentVersions/{versionId}: ownerId (immutable), docId (valid ID, owned parent verified via get()), versionNumber (1..1000), fileName (1..260), sizeBytes (<=5GB), optional mimeType/sha256/note, createdAt (immutable ISO str)
 // - travelBookings/{bookingId}: ownerId (immutable), mode (train|flight|bus|other), title, departureDate (1..20), optional status (upcoming|confirmed|completed|cancelled|refunded)/booking/carrier/route/seat/passengers/baggage/cancellation/refundDetails/notes/familyMemberId (owned on create/change)/linkedDocId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
-// - examRecords/{examId}: ownerId (immutable), category (1..80), title, status (upcoming|appeared|result_out|selected|archived), optional body/dates/regNo/center/fee/notes/familyMemberId (owned on create/change)/linkedDocIds (<=15 valid ID strs), createdAt (immutable ISO str), updatedAt (ISO str)
+// - examRecords/{examId}: ownerId (immutable), category (1..80), title, status (upcoming|appeared|result_out|selected|archived), optional body/dates/regNo/center/fee/notes/familyMemberId (owned on create/change)/linkedDocIds (list <=15 id strs 1..128B; documents ACL enforces read ownership), createdAt (immutable ISO str), updatedAt (ISO str)
 // - reminders/{reminderId}: ownerId (immutable), title, type (expiry|medical|exam|travel|finance|vehicle|custom), dueDate (1..20), status (upcoming|completed|dismissed), priority (low|medium|high), optional remindAt/notes/familyMemberId (owned on create/change)/department/linkedDocId (owned on create/change)/linkedEventId, createdAt (immutable ISO str), updatedAt (ISO str)
-// - notes/{noteId}: ownerId (immutable), title (1..200), content (<=20000), isPinned (bool), optional folder/category/tags (<=15 strs)/familyMemberId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
+// - notes/{noteId}: ownerId (immutable), title (1..200), content (<=20000), isPinned (bool), optional folder/category/tags (list <=15 strs <=200B)/familyMemberId (owned on create/change), createdAt (immutable ISO str), updatedAt (ISO str)
 // - activityLogs/{logId}: append-only; ownerId (immutable), action, targetType, targetTitle, optional department/details, createdAt (Firestore timestamp == request.time)
 //
 // Access Matrix:
 // - userSettings/{userId}: get/create/update/delete -> owner only (no list)
 // - documents/{docId}: get/list -> owner OR verified email in sharedWithEmails/sharedWithEditorEmails while visibility == 'shared'; create/delete -> owner only; update -> owner OR verified email in sharedWithEditorEmails (metadata-only allowlist)
-// - documents/{docId}/chunks/{chunkId}: get/list -> authorized directly against parent documents/{docId} (owner OR verified shared reader/editor while parent visibility == 'shared'); create -> parent doc owner only while storageProvider == 'firestore'; update/delete -> parent doc owner only
+// - documents/{docId}/chunks/{chunkId}: get/list -> authorized directly against parent documents/{docId} (owner OR verified shared reader/editor while parent visibility == 'shared'); create/update -> parent doc owner only while storageProvider == 'firestore'; delete -> parent doc owner only
 // - familyMembers, folders, travelBookings, examRecords, reminders, notes: get/list/create/update/delete -> owner only
 // - documentVersions: get/list/create/delete -> owner only (parent doc ownership verified on create); update -> denied
 // - activityLogs: get/list/create -> owner only (createdAt == request.time); update/delete -> denied
@@ -99,29 +99,23 @@ service cloud.firestore {
     }
 
     function optStr(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      let v = data.get(key, '');
+      return v is string && v.size() <= maxLen;
     }
 
     function optHttpsUrl(data, key, maxLen) {
-      return !(key in data)
-        || data[key] == ''
-        || (data[key] is string && data[key].size() <= maxLen && data[key].matches('^https://(drive|docs)[.]google[.]com/.*'));
+      let v = data.get(key, '');
+      return v == '' || (v is string && v.size() <= maxLen && v.matches('^https://(drive|docs)[.]google[.]com/.*'));
     }
 
     function optThumbDataUrl(data) {
-      return !('thumbnailDataUrl' in data)
-        || data.thumbnailDataUrl == ''
-        || (
-          data.thumbnailDataUrl is string
-          && data.thumbnailDataUrl.size() <= 46000
-          && data.thumbnailDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
-        );
+      let v = data.get('thumbnailDataUrl', '');
+      return v == '' || (v is string && v.size() <= 46000 && v.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'));
     }
 
     function optSha256(data) {
-      return !('sha256' in data)
-        || data.sha256 == ''
-        || (data.sha256 is string && data.sha256.matches('^[0-9a-fA-F]{64}$'));
+      let v = data.get('sha256', '');
+      return v == '' || (v is string && v.matches('^[0-9a-fA-F]{64}$'));
     }
 
     function optBool(data, key) {
@@ -132,87 +126,61 @@ service cloud.firestore {
       return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
     }
 
-    function validEmailElem(list, idx) {
-      return list.size() <= idx
-        || (
-          list[idx] is string
-          && list[idx].size() >= 3
-          && list[idx].size() <= 200
-          && list[idx] == list[idx].lower()
-          && list[idx].matches('^[^@\\s]+@[^@\\s]+[.][^@\\s]{2,}$')
-        );
+    function validStrAt(list, i, maxLen) {
+      return list.size() <= i || (list[i] is string && list[i].size() <= maxLen);
+    }
+
+    function validEmailAt(list, i) {
+      return list.size() <= i || (list[i] is string && list[i].size() >= 3 && list[i].size() <= 200 && list[i] == list[i].lower());
+    }
+
+    function validIdStrAt(list, i) {
+      return list.size() <= i || (list[i] is string && list[i].size() >= 1 && list[i].size() <= 128);
     }
 
     function validEmailListField(data, key) {
-      return !(key in data)
-        || (
-          data[key] is list
-          && data[key].size() <= 10
-          && validEmailElem(data[key], 0)
-          && validEmailElem(data[key], 1)
-          && validEmailElem(data[key], 2)
-          && validEmailElem(data[key], 3)
-          && validEmailElem(data[key], 4)
-          && validEmailElem(data[key], 5)
-          && validEmailElem(data[key], 6)
-          && validEmailElem(data[key], 7)
-          && validEmailElem(data[key], 8)
-          && validEmailElem(data[key], 9)
-        );
-    }
-
-    function validShortStrElem(list, idx, maxLen) {
-      return list.size() <= idx || (list[idx] is string && list[idx].size() <= maxLen);
+      let list = data.get(key, []);
+      let isShared = data.get('visibility', 'private') == 'shared';
+      return list is list && list.size() <= 10
+        && (isShared || list.size() == 0)
+        && (!isShared || list.size() == 0 || (
+          validEmailAt(list, 0) && validEmailAt(list, 1)
+          && validEmailAt(list, 2) && validEmailAt(list, 3)
+          && validEmailAt(list, 4) && validEmailAt(list, 5)
+          && validEmailAt(list, 6) && validEmailAt(list, 7)
+          && validEmailAt(list, 8) && validEmailAt(list, 9)
+        ));
     }
 
     function validTagList(data) {
-      return !('tags' in data)
-        || (
-          data.tags is list
-          && data.tags.size() <= 15
-          && validShortStrElem(data.tags, 0, 60)
-          && validShortStrElem(data.tags, 1, 60)
-          && validShortStrElem(data.tags, 2, 60)
-          && validShortStrElem(data.tags, 3, 60)
-          && validShortStrElem(data.tags, 4, 60)
-          && validShortStrElem(data.tags, 5, 60)
-          && validShortStrElem(data.tags, 6, 60)
-          && validShortStrElem(data.tags, 7, 60)
-          && validShortStrElem(data.tags, 8, 60)
-          && validShortStrElem(data.tags, 9, 60)
-          && validShortStrElem(data.tags, 10, 60)
-          && validShortStrElem(data.tags, 11, 60)
-          && validShortStrElem(data.tags, 12, 60)
-          && validShortStrElem(data.tags, 13, 60)
-          && validShortStrElem(data.tags, 14, 60)
-        );
-    }
-
-    function validIdElem(list, idx) {
-      return list.size() <= idx || isValidDocId(list[idx]);
+      let list = data.get('tags', []);
+      return list is list && list.size() <= 15 && (
+        list.size() == 0 || (
+          validStrAt(list, 0, 200) && validStrAt(list, 1, 200) && validStrAt(list, 2, 200)
+          && validStrAt(list, 3, 200) && validStrAt(list, 4, 200) && validStrAt(list, 5, 200)
+          && validStrAt(list, 6, 200) && validStrAt(list, 7, 200) && validStrAt(list, 8, 200)
+          && validStrAt(list, 9, 200) && validStrAt(list, 10, 200) && validStrAt(list, 11, 200)
+          && validStrAt(list, 12, 200) && validStrAt(list, 13, 200) && validStrAt(list, 14, 200)
+        )
+      );
     }
 
     function validLinkedDocIds(data) {
-      return !('linkedDocIds' in data)
-        || (
-          data.linkedDocIds is list
-          && data.linkedDocIds.size() <= 15
-          && validIdElem(data.linkedDocIds, 0)
-          && validIdElem(data.linkedDocIds, 1)
-          && validIdElem(data.linkedDocIds, 2)
-          && validIdElem(data.linkedDocIds, 3)
-          && validIdElem(data.linkedDocIds, 4)
-          && validIdElem(data.linkedDocIds, 5)
-          && validIdElem(data.linkedDocIds, 6)
-          && validIdElem(data.linkedDocIds, 7)
-          && validIdElem(data.linkedDocIds, 8)
-          && validIdElem(data.linkedDocIds, 9)
-          && validIdElem(data.linkedDocIds, 10)
-          && validIdElem(data.linkedDocIds, 11)
-          && validIdElem(data.linkedDocIds, 12)
-          && validIdElem(data.linkedDocIds, 13)
-          && validIdElem(data.linkedDocIds, 14)
-        );
+      let list = data.get('linkedDocIds', []);
+      return list is list && list.size() <= 15 && (
+        list.size() == 0 || (
+          validIdStrAt(list, 0) && validIdStrAt(list, 1) && validIdStrAt(list, 2)
+          && validIdStrAt(list, 3) && validIdStrAt(list, 4) && validIdStrAt(list, 5)
+          && validIdStrAt(list, 6) && validIdStrAt(list, 7) && validIdStrAt(list, 8)
+          && validIdStrAt(list, 9) && validIdStrAt(list, 10) && validIdStrAt(list, 11)
+          && validIdStrAt(list, 12) && validIdStrAt(list, 13) && validIdStrAt(list, 14)
+        )
+      );
+    }
+
+    function docListsValid(data, checkSharing, checkTags) {
+      return (!checkSharing || (validEmailListField(data, 'sharedWithEmails') && validEmailListField(data, 'sharedWithEditorEmails')))
+        && (!checkTags || validTagList(data));
     }
 
     function isValidVisibility(v) {
@@ -227,11 +195,6 @@ service cloud.firestore {
       return d is string && d in ['documents', 'education', 'identity', 'medical', 'family', 'travel', 'exams', 'finance', 'career', 'property', 'photos', 'handwritten', 'certificates', 'notes'];
     }
 
-    function sharingConsistent(data) {
-      return data.visibility == 'shared'
-        || (data.get('sharedWithEmails', []).size() == 0 && data.get('sharedWithEditorEmails', []).size() == 0);
-    }
-
     function ownsParentDocument(docId) {
       return isValidDocId(docId)
         && exists(/databases/$(database)/documents/documents/$(docId))
@@ -239,12 +202,12 @@ service cloud.firestore {
     }
 
     function optOwnedRef(col, data, key) {
-      return !(key in data)
-        || data[key] == ''
+      let refId = data.get(key, '');
+      return refId == ''
         || (
-          isValidDocId(data[key])
-          && exists(/databases/$(database)/documents/$(col)/$(data[key]))
-          && get(/databases/$(database)/documents/$(col)/$(data[key])).data.ownerId == request.auth.uid
+          isValidDocId(refId)
+          && exists(/databases/$(database)/documents/$(col)/$(refId))
+          && get(/databases/$(database)/documents/$(col)/$(refId)).data.ownerId == request.auth.uid
         );
     }
 
@@ -300,8 +263,14 @@ service cloud.firestore {
     }
 
     function isValidDocument(data) {
-      return data.keys().hasAll(['ownerId', 'title', 'fileName', 'mimeType', 'sizeBytes', 'department', 'category', 'chunkCount', 'version', 'isFavourite', 'isArchived', 'isTrashed', 'visibility', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly([
+      let keys = data.keys();
+      let sp = data.get('storageProvider', 'firestore');
+      let isGdrive = sp == 'gdrive';
+      let bs = data.get('backSizeBytes', 0);
+      let bm = data.get('backMimeType', '');
+      let le = data.get('linkedEventId', '');
+      return keys.hasAll(['ownerId', 'title', 'fileName', 'mimeType', 'sizeBytes', 'department', 'category', 'chunkCount', 'version', 'isFavourite', 'isArchived', 'isTrashed', 'visibility', 'createdAt', 'updatedAt'])
+        && keys.hasOnly([
           'ownerId', 'title', 'fileName', 'mimeType', 'sizeBytes', 'sha256',
           'department', 'category', 'subCategory', 'familyMemberId', 'folderId',
           'documentDate', 'issueDate', 'expiryDate', 'followUpDate',
@@ -319,11 +288,11 @@ service cloud.firestore {
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 500
         && isValidMime(data.mimeType)
         && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5368709120
-        && (data.get('storageProvider', 'firestore') == 'gdrive' || data.sizeBytes <= 26214400)
-        && optInt(data, 'backSizeBytes', 0, 5368709120)
-        && (data.get('storageProvider', 'firestore') == 'gdrive' || data.get('backSizeBytes', 0) <= 26214400)
-        && (data.get('storageProvider', 'firestore') != 'gdrive' || (data.chunkCount == 0 && data.get('backChunkCount', 0) == 0))
-        && (!('storageProvider' in data) || isValidStorageProvider(data.storageProvider))
+        && (isGdrive || data.sizeBytes <= 26214400)
+        && bs is int && bs >= 0 && bs <= 5368709120
+        && (isGdrive || bs <= 26214400)
+        && (!isGdrive || (data.chunkCount == 0 && data.get('backChunkCount', 0) == 0))
+        && isValidStorageProvider(sp)
         && optStr(data, 'driveFileId', 200)
         && optStr(data, 'driveBackFileId', 200)
         && optHttpsUrl(data, 'driveWebViewLink', 500)
@@ -336,10 +305,6 @@ service cloud.firestore {
         && data.isArchived is bool
         && data.isTrashed is bool
         && isValidVisibility(data.visibility)
-        && sharingConsistent(data)
-        && validEmailListField(data, 'sharedWithEmails')
-        && validEmailListField(data, 'sharedWithEditorEmails')
-        && validTagList(data)
         && optSha256(data)
         && isIsoDateStr(data.createdAt)
         && isIsoDateStr(data.updatedAt)
@@ -356,7 +321,7 @@ service cloud.firestore {
         && optStr(data, 'remarks', 5000)
         && optStr(data, 'ocrText', 120000)
         && optStr(data, 'backFileName', 500)
-        && (!('backMimeType' in data) || data.backMimeType == '' || isValidMime(data.backMimeType))
+        && (bm == '' || isValidMime(bm))
         && optInt(data, 'backChunkCount', 0, 55)
         && optStr(data, 'trashedAt', 40)
         && optStr(data, 'hospitalOrLab', 300)
@@ -364,7 +329,7 @@ service cloud.firestore {
         && optStr(data, 'companyName', 300)
         && optStr(data, 'vehicleNumber', 60)
         && optStr(data, 'academicYear', 40)
-        && (!('linkedEventId' in data) || data.linkedEventId == '' || isValidDocId(data.linkedEventId))
+        && (le == '' || isValidDocId(le))
         && optStr(data, 'lastAccessedAt', 40);
     }
 
@@ -530,12 +495,18 @@ service cloud.firestore {
       allow get, list: if isDocOwner() || isSharedReader() || isSharedEditor();
       allow create: if isCreatingAsOwner()
         && isValidDocument(request.resource.data)
+        && docListsValid(request.resource.data, true, true)
         && request.resource.data.version == 1
         && optOwnedRef('familyMembers', request.resource.data, 'familyMemberId')
         && optOwnedRef('folders', request.resource.data, 'folderId');
       allow update: if (
           isDocOwner()
           && isValidDocument(request.resource.data)
+          && docListsValid(
+            request.resource.data,
+            request.resource.data.diff(resource.data).affectedKeys().hasAny(['visibility', 'sharedWithEmails', 'sharedWithEditorEmails']),
+            request.resource.data.diff(resource.data).affectedKeys().hasAny(['tags'])
+          )
           && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'storageProvider'])
           && (request.resource.data.version == resource.data.version || request.resource.data.version == resource.data.version + 1)
           && optOwnedRefIfChanged('familyMembers', 'familyMemberId')
@@ -543,6 +514,11 @@ service cloud.firestore {
         ) || (
           isSharedEditor()
           && isValidDocument(request.resource.data)
+          && docListsValid(
+            request.resource.data,
+            false,
+            request.resource.data.diff(resource.data).affectedKeys().hasAny(['tags'])
+          )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'title', 'department', 'category', 'subCategory',
             'documentDate', 'issueDate', 'expiryDate', 'followUpDate',

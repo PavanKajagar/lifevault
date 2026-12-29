@@ -474,9 +474,9 @@ export default function App() {
           ownerId: u.uid,
           action,
           targetType,
-          targetTitle: targetTitle.slice(0, 180),
+          targetTitle: truncateUtf8Bytes(targetTitle, 190),
           department,
-          details: details.slice(0, 400),
+          details: truncateUtf8Bytes(details, 480),
           createdAt: serverTimestamp(),
         });
       } catch {
