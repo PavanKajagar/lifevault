@@ -60,6 +60,10 @@ function combineSignals(callerSignal?: AbortSignal, timeoutMs = 45_000): {
   };
 }
 
+export function clearDriveCache(): void {
+  // No-op: folder lookup is lightweight and token-scoped.
+}
+
 export async function getDriveStorageQuota(interactive = false): Promise<DriveStorageQuota> {
   if (!interactive && !hasValidToken()) {
     throw new Error('Google Drive is not connected yet.');
@@ -85,6 +89,8 @@ export async function getDriveStorageQuota(interactive = false): Promise<DriveSt
     remainingBytes,
   };
 }
+
+export const getDriveQuota = getDriveStorageQuota;
 
 export async function ensureLifeVaultFolder(token: string): Promise<string> {
   const query = encodeURIComponent(
